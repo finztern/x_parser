@@ -1,0 +1,15 @@
+# Секреты и живые данные — не в git
+.env
+vless.conf
+vless.conf.bak-*
+cookies/*
+!cookies/.gitkeep
+profiles/*
+!profiles/.gitkeep
+status/*
+!status/.gitkeep
+logs/
+.update_nodes.lock
+*.tar.gz
+__pycache__/
+*.pyc

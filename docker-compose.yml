@@ -1,0 +1,1886 @@
+# ═══════════════════════════════════════════════════════════════
+# GQL Parser — 41 аккаунтов
+#
+# Запросы разделены на 3 группы для максимального охвата:
+#   p1-14:  filter:replies lang:en
+#   p15-28: filter:replies lang:en -filter:links
+#   p29-41: filter:replies lang:en min_replies:1
+#
+# При добавлении парсера:
+#   1. Скопируй блок vpn_* + parser_*
+#   2. Увеличь TOTAL_PARSERS на 1 (везде)
+#   3. Задай PARSER_INDEX, COOKIES_FILE, порт (хост-порт vpn: 10000 + N-1), ACCOUNT
+#   4. Добавь строку account_N = vless://... в vless.conf
+#
+# Пайплайн (docker-сеть exorde_pipeline) НЕ нужен: данные уходят
+# по HTTP на TARGET_URL (по умолчанию 192.168.0.101:9000).
+# ═══════════════════════════════════════════════════════════════
+
+x-parser-env: &parser-env
+  TARGET_URL:        "${TARGET_URL:-http://192.168.0.101:9000/store_item}"
+  MAX_TWEET_AGE_SEC: "10"
+  CURSOR_PAGES:      "0"
+  LOG_LEVEL:         "${LOG_LEVEL:-INFO}"
+  TOTAL_PARSERS:     "41"  # ← число парсеров (для сдвига старта и очереди опроса)
+  DEDUP:             "${DEDUP:-1}"            # 1 — не отправлять в коллектор твиты, которые уже взял другой аккаунт
+  CADENCE:           "${CADENCE:-grid}"       # grid — равномерная очередь опроса | auto — + экономия запросов | off — по-старому
+  MAX_GLOBAL_SPACING_SEC: "${MAX_GLOBAL_SPACING_SEC:-4}"
+  QUERIES:           "${QUERIES:-}"            # разные запросы для разных аккаунтов: "запрос A||запрос B" (пусто — как MAIN_QUERY)
+  SEARCH_COUNT:      "${SEARCH_COUNT:-20}"     # сколько твитов просить у X за запрос (20 = как веб-клиент)
+  FP_MODE:           "${FP_MODE:-auto}"        # auto — отпечаток из cookies/meta_N.json; legacy — как раньше (httpx, Chrome/120)
+  APPEND_LINKS:      "${APPEND_LINKS:-1}"      # дописывать в content все ссылки твита как « --https://…»
+  SEND_COLLECTED_AT: "${SEND_COLLECTED_AT:-1}" # отправлять collected_at в UTC
+  QUERY_SEARCH_TIMELINE: "${QUERY_SEARCH_TIMELINE:-flaR-PUMshxFWZWPNpq4zA}"   # queryId SearchTimeline; при «400 Bad Request» — обнови   # только для auto: макс. шаг между запросами всех аккаунтов
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"     # размер одного файла лога
+    max-file: "3"       # сколько файлов хранить (итого до 30 МБ на контейнер)
+
+services:
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 1 (France)
+  # ───────────────────────────────────────────────────────
+  vpn_france:
+    build:
+      context: ./vpn
+    container_name: vpn_france
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_1"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10000:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_1:
+    build:
+      context: ./parser
+    container_name: parser_1
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_france"
+    depends_on:
+      vpn_france:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_1.json"
+      PARSER_INDEX: "1"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 2 (Netherlands)
+  # ───────────────────────────────────────────────────────
+  vpn_netherlands:
+    build:
+      context: ./vpn
+    container_name: vpn_netherlands
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_3"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10001:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_2:
+    build:
+      context: ./parser
+    container_name: parser_2
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_netherlands"
+    depends_on:
+      vpn_netherlands:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_2.json"
+      PARSER_INDEX: "2"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 3 (Finland)
+  # ───────────────────────────────────────────────────────
+  vpn_finland:
+    build:
+      context: ./vpn
+    container_name: vpn_finland
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_5"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10002:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_3:
+    build:
+      context: ./parser
+    container_name: parser_3
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_finland"
+    depends_on:
+      vpn_finland:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_3.json"
+      PARSER_INDEX: "3"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 4 (Canada)
+  # ───────────────────────────────────────────────────────
+  vpn_canada:
+    build:
+      context: ./vpn
+    container_name: vpn_canada
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_7"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10003:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_4:
+    build:
+      context: ./parser
+    container_name: parser_4
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_canada"
+    depends_on:
+      vpn_canada:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_4.json"
+      PARSER_INDEX: "4"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 5 (Bulgaria)
+  # ───────────────────────────────────────────────────────
+  vpn_bulgaria:
+    build:
+      context: ./vpn
+    container_name: vpn_bulgaria
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_9"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10004:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_5:
+    build:
+      context: ./parser
+    container_name: parser_5
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_bulgaria"
+    depends_on:
+      vpn_bulgaria:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_5.json"
+      PARSER_INDEX: "5"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 6 (Poland)
+  # ───────────────────────────────────────────────────────
+  vpn_poland:
+    build:
+      context: ./vpn
+    container_name: vpn_poland
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_11"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10005:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_6:
+    build:
+      context: ./parser
+    container_name: parser_6
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_poland"
+    depends_on:
+      vpn_poland:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_6.json"
+      PARSER_INDEX: "6"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 7 (Germany)
+  # ───────────────────────────────────────────────────────
+  vpn_germany:
+    build:
+      context: ./vpn
+    container_name: vpn_germany
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_13"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10006:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_7:
+    build:
+      context: ./parser
+    container_name: parser_7
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_germany"
+    depends_on:
+      vpn_germany:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_7.json"
+      PARSER_INDEX: "7"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 8 (Liechtenstein)
+  # ───────────────────────────────────────────────────────
+  vpn_liechtenstein:
+    build:
+      context: ./vpn
+    container_name: vpn_liechtenstein
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_15"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10007:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_8:
+    build:
+      context: ./parser
+    container_name: parser_8
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_liechtenstein"
+    depends_on:
+      vpn_liechtenstein:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_8.json"
+      PARSER_INDEX: "8"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 9 (Moldova)
+  # ───────────────────────────────────────────────────────
+  vpn_moldova:
+    build:
+      context: ./vpn
+    container_name: vpn_moldova
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_17"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10008:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_9:
+    build:
+      context: ./parser
+    container_name: parser_9
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_moldova"
+    depends_on:
+      vpn_moldova:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_9.json"
+      PARSER_INDEX: "9"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 10 (Israel)
+  # ───────────────────────────────────────────────────────
+  vpn_israel:
+    build:
+      context: ./vpn
+    container_name: vpn_israel
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_19"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10009:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_10:
+    build:
+      context: ./parser
+    container_name: parser_10
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_israel"
+    depends_on:
+      vpn_israel:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_10.json"
+      PARSER_INDEX: "10"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 11 (Latvia)
+  # ───────────────────────────────────────────────────────
+  vpn_latvia:
+    build:
+      context: ./vpn
+    container_name: vpn_latvia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_21"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10010:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_11:
+    build:
+      context: ./parser
+    container_name: parser_11
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_latvia"
+    depends_on:
+      vpn_latvia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_11.json"
+      PARSER_INDEX: "11"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 12 (Slovakia)
+  # ───────────────────────────────────────────────────────
+  vpn_slovakia:
+    build:
+      context: ./vpn
+    container_name: vpn_slovakia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_23"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10011:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_12:
+    build:
+      context: ./parser
+    container_name: parser_12
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_slovakia"
+    depends_on:
+      vpn_slovakia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_12.json"
+      PARSER_INDEX: "12"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 13 (Ireland)
+  # ───────────────────────────────────────────────────────
+  vpn_ireland:
+    build:
+      context: ./vpn
+    container_name: vpn_ireland
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_25"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10012:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_13:
+    build:
+      context: ./parser
+    container_name: parser_13
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_ireland"
+    depends_on:
+      vpn_ireland:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_13.json"
+      PARSER_INDEX: "13"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 14 (Belgium)
+  # ───────────────────────────────────────────────────────
+  vpn_belgium:
+    build:
+      context: ./vpn
+    container_name: vpn_belgium
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_27"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10013:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_14:
+    build:
+      context: ./parser
+    container_name: parser_14
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_belgium"
+    depends_on:
+      vpn_belgium:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_14.json"
+      PARSER_INDEX: "14"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 15 (Switzerland)
+  # ───────────────────────────────────────────────────────
+  vpn_switzerland:
+    build:
+      context: ./vpn
+    container_name: vpn_switzerland
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_29"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10014:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_15:
+    build:
+      context: ./parser
+    container_name: parser_15
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_switzerland"
+    depends_on:
+      vpn_switzerland:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_15.json"
+      PARSER_INDEX: "15"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 16 (Romania)
+  # ───────────────────────────────────────────────────────
+  vpn_romania:
+    build:
+      context: ./vpn
+    container_name: vpn_romania
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_31"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10015:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_16:
+    build:
+      context: ./parser
+    container_name: parser_16
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_romania"
+    depends_on:
+      vpn_romania:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_16.json"
+      PARSER_INDEX: "16"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 17 (Croatia)
+  # ───────────────────────────────────────────────────────
+  vpn_croatia:
+    build:
+      context: ./vpn
+    container_name: vpn_croatia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_33"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10016:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_17:
+    build:
+      context: ./parser
+    container_name: parser_17
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_croatia"
+    depends_on:
+      vpn_croatia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_17.json"
+      PARSER_INDEX: "17"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 18 (Brazil)
+  # ───────────────────────────────────────────────────────
+  vpn_brazil:
+    build:
+      context: ./vpn
+    container_name: vpn_brazil
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_35"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10017:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_18:
+    build:
+      context: ./parser
+    container_name: parser_18
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_brazil"
+    depends_on:
+      vpn_brazil:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_18.json"
+      PARSER_INDEX: "18"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 19 (Czechia)
+  # ───────────────────────────────────────────────────────
+  vpn_czechia:
+    build:
+      context: ./vpn
+    container_name: vpn_czechia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_37"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10018:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_19:
+    build:
+      context: ./parser
+    container_name: parser_19
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_czechia"
+    depends_on:
+      vpn_czechia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_19.json"
+      PARSER_INDEX: "19"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 20 (Chile)
+  # ───────────────────────────────────────────────────────
+  vpn_chile:
+    build:
+      context: ./vpn
+    container_name: vpn_chile
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_39"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10019:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_20:
+    build:
+      context: ./parser
+    container_name: parser_20
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_chile"
+    depends_on:
+      vpn_chile:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_20.json"
+      PARSER_INDEX: "20"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 21 (Turkey)
+  # ───────────────────────────────────────────────────────
+  vpn_turkey:
+    build:
+      context: ./vpn
+    container_name: vpn_turkey
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_41"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10020:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_21:
+    build:
+      context: ./parser
+    container_name: parser_21
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_turkey"
+    depends_on:
+      vpn_turkey:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_21.json"
+      PARSER_INDEX: "21"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 22 (Luxembourg)
+  # ───────────────────────────────────────────────────────
+  vpn_luxembourg:
+    build:
+      context: ./vpn
+    container_name: vpn_luxembourg
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_43"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10021:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_22:
+    build:
+      context: ./parser
+    container_name: parser_22
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_luxembourg"
+    depends_on:
+      vpn_luxembourg:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_22.json"
+      PARSER_INDEX: "22"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 23 (Slovenia)
+  # ───────────────────────────────────────────────────────
+  vpn_slovenia:
+    build:
+      context: ./vpn
+    container_name: vpn_slovenia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_45"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10022:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_23:
+    build:
+      context: ./parser
+    container_name: parser_23
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_slovenia"
+    depends_on:
+      vpn_slovenia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_23.json"
+      PARSER_INDEX: "23"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 24 (USA)
+  # ───────────────────────────────────────────────────────
+  vpn_usa:
+    build:
+      context: ./vpn
+    container_name: vpn_usa
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_47"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10023:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_24:
+    build:
+      context: ./parser
+    container_name: parser_24
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_usa"
+    depends_on:
+      vpn_usa:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_24.json"
+      PARSER_INDEX: "24"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 25 (Armenia)
+  # ───────────────────────────────────────────────────────
+  vpn_armenia:
+    build:
+      context: ./vpn
+    container_name: vpn_armenia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_49"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10024:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_25:
+    build:
+      context: ./parser
+    container_name: parser_25
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_armenia"
+    depends_on:
+      vpn_armenia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_25.json"
+      PARSER_INDEX: "25"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 26 (North Macedonia)
+  # ───────────────────────────────────────────────────────
+  vpn_north_macedonia:
+    build:
+      context: ./vpn
+    container_name: vpn_north_macedonia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_51"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10025:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_26:
+    build:
+      context: ./parser
+    container_name: parser_26
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_north_macedonia"
+    depends_on:
+      vpn_north_macedonia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_26.json"
+      PARSER_INDEX: "26"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 27 (Greece)
+  # ───────────────────────────────────────────────────────
+  vpn_greece:
+    build:
+      context: ./vpn
+    container_name: vpn_greece
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_53"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10026:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_27:
+    build:
+      context: ./parser
+    container_name: parser_27
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_greece"
+    depends_on:
+      vpn_greece:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_27.json"
+      PARSER_INDEX: "27"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 28 (Spain)
+  # ───────────────────────────────────────────────────────
+  vpn_spain:
+    build:
+      context: ./vpn
+    container_name: vpn_spain
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_55"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10027:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_28:
+    build:
+      context: ./parser
+    container_name: parser_28
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_spain"
+    depends_on:
+      vpn_spain:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:links"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_28.json"
+      PARSER_INDEX: "28"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 29 (Austria)
+  # ───────────────────────────────────────────────────────
+  vpn_austria:
+    build:
+      context: ./vpn
+    container_name: vpn_austria
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_57"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10028:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_29:
+    build:
+      context: ./parser
+    container_name: parser_29
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_austria"
+    depends_on:
+      vpn_austria:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_29.json"
+      PARSER_INDEX: "29"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 30 (India)
+  # ───────────────────────────────────────────────────────
+  vpn_india:
+    build:
+      context: ./vpn
+    container_name: vpn_india
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_59"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10029:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_30:
+    build:
+      context: ./parser
+    container_name: parser_30
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_india"
+    depends_on:
+      vpn_india:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_30.json"
+      PARSER_INDEX: "30"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 31 (Japan)
+  # ───────────────────────────────────────────────────────
+  vpn_japan:
+    build:
+      context: ./vpn
+    container_name: vpn_japan
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_61"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10030:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_31:
+    build:
+      context: ./parser
+    container_name: parser_31
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_japan"
+    depends_on:
+      vpn_japan:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_31.json"
+      PARSER_INDEX: "31"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 32 (Malaysia)
+  # ───────────────────────────────────────────────────────
+  vpn_malaysia:
+    build:
+      context: ./vpn
+    container_name: vpn_malaysia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_63"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10031:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_32:
+    build:
+      context: ./parser
+    container_name: parser_32
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_malaysia"
+    depends_on:
+      vpn_malaysia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_32.json"
+      PARSER_INDEX: "32"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 33 (Great Britain)
+  # ───────────────────────────────────────────────────────
+  vpn_great_britain:
+    build:
+      context: ./vpn
+    container_name: vpn_great_britain
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_65"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10032:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_33:
+    build:
+      context: ./parser
+    container_name: parser_33
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_great_britain"
+    depends_on:
+      vpn_great_britain:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_33.json"
+      PARSER_INDEX: "33"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 34 (Portugal)
+  # ───────────────────────────────────────────────────────
+  vpn_portugal:
+    build:
+      context: ./vpn
+    container_name: vpn_portugal
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_67"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10033:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_34:
+    build:
+      context: ./parser
+    container_name: parser_34
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_portugal"
+    depends_on:
+      vpn_portugal:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en -filter:videos"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_34.json"
+      PARSER_INDEX: "34"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 35 (Hong Kong)
+  # ───────────────────────────────────────────────────────
+  vpn_hong_kong:
+    build:
+      context: ./vpn
+    container_name: vpn_hong_kong
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_69"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10034:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_35:
+    build:
+      context: ./parser
+    container_name: parser_35
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_hong_kong"
+    depends_on:
+      vpn_hong_kong:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_35.json"
+      PARSER_INDEX: "35"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 36 (Hungary)
+  # ───────────────────────────────────────────────────────
+  vpn_hungary:
+    build:
+      context: ./vpn
+    container_name: vpn_hungary
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_71"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10035:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_36:
+    build:
+      context: ./parser
+    container_name: parser_36
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_hungary"
+    depends_on:
+      vpn_hungary:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_36.json"
+      PARSER_INDEX: "36"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 37 (Serbia)
+  # ───────────────────────────────────────────────────────
+  vpn_serbia:
+    build:
+      context: ./vpn
+    container_name: vpn_serbia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_73"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10036:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_37:
+    build:
+      context: ./parser
+    container_name: parser_37
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_serbia"
+    depends_on:
+      vpn_serbia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_37.json"
+      PARSER_INDEX: "37"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 38 (South Korea)
+  # ───────────────────────────────────────────────────────
+  vpn_south_korea:
+    build:
+      context: ./vpn
+    container_name: vpn_south_korea
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_75"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10037:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_38:
+    build:
+      context: ./parser
+    container_name: parser_38
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_south_korea"
+    depends_on:
+      vpn_south_korea:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_38.json"
+      PARSER_INDEX: "38"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 39 (Bosnia and Herzegovina)
+  # ───────────────────────────────────────────────────────
+  vpn_bosnia_and_herzegovina:
+    build:
+      context: ./vpn
+    container_name: vpn_bosnia_and_herzegovina
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_77"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10038:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_39:
+    build:
+      context: ./parser
+    container_name: parser_39
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_bosnia_and_herzegovina"
+    depends_on:
+      vpn_bosnia_and_herzegovina:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_39.json"
+      PARSER_INDEX: "39"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 40 (Australia)
+  # ───────────────────────────────────────────────────────
+  vpn_australia:
+    build:
+      context: ./vpn
+    container_name: vpn_australia
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_79"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10039:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_40:
+    build:
+      context: ./parser
+    container_name: parser_40
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_australia"
+    depends_on:
+      vpn_australia:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_40.json"
+      PARSER_INDEX: "40"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
+
+  # ───────────────────────────────────────────────────────
+  # VPN + Parser 41 (New Zealand)
+  # ───────────────────────────────────────────────────────
+  vpn_new_zealand:
+    build:
+      context: ./vpn
+    container_name: vpn_new_zealand
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      ACCOUNT: "account_81"
+    volumes:
+      - ./vless.conf:/vpn_src/vless.conf:ro
+    ports:
+      - "127.0.0.1:10040:7890"
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--proxy", "http://127.0.0.1:7890", "--max-time", "8", "https://x.com"]
+      interval: 30s
+      timeout:  10s
+      retries:  3
+      start_period: 20s
+
+  parser_41:
+    build:
+      context: ./parser
+    container_name: parser_41
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: "service:vpn_new_zealand"
+    depends_on:
+      vpn_new_zealand:
+        condition: service_healthy
+    environment:
+      <<: *parser-env
+      MAIN_QUERY:   "filter:replies lang:en"
+      HTTP_PROXY:   "http://127.0.0.1:7890"
+      HTTPS_PROXY:  "http://127.0.0.1:7890"
+      COOKIES_FILE: "/app/cookies/cookies_41.json"
+      PARSER_INDEX: "41"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status
