@@ -37,6 +37,7 @@ PROFILES_DIR = Path(os.environ.get("PROFILES_DIR", "/app/profiles"))
 DISPLAY = ":99"
 PROXY_PORT = 7890
 PROXY = f"http://127.0.0.1:{PROXY_PORT}"
+HUB_API = os.environ.get("VPN_HUB_API", "").strip().rstrip("/")   # режим хаба: прокси — нода из vpnhub
 LOG_DIR = Path("/tmp/logs")
 
 PROCS: list[tuple[str, subprocess.Popen]] = []
@@ -191,6 +192,33 @@ def direct_ip():
         return _norm_ipapi(http_get(GEO_SOURCES[0][0], proxy=False, timeout=5))["ip"]
     except Exception:
         return None
+
+
+def hub_select_node(idx: int):
+    """Режим хаба: какая нода у аккаунта (та же логика, что в parser/runner.py) → порт её прокси в vpnhub."""
+    import urllib.error
+    import urllib.parse
+    from runner_helpers import read_kv, selector_for   # parser/runner.py, копируется в образ
+
+    sel = os.environ.get("NODE", "").strip()
+    src = "NODE"
+    if not sel:
+        sel, src = selector_for(idx, read_kv(os.environ.get("BINDINGS_FILE", "/app/bindings.conf")),
+                                read_kv(VLESS_FILE))
+    if not sel:
+        die(f"Для аккаунта #{idx} не задана нода хаба. Варианты: строка «{idx} = селектор» в bindings.conf, "
+            f"account_{idx} в vless.conf или NODE=... ./login.sh {idx}\n"
+            f"Список нод: ./hubctl.sh nodes")
+    url = f"{HUB_API}/resolve?" + urllib.parse.urlencode({"q": sel})
+    try:
+        n = json.load(urllib.request.urlopen(url, timeout=15))
+    except urllib.error.HTTPError as e:
+        die(f"Хаб не нашёл ноду {sel!r} ({src}): {json.load(e).get('error', e)}")
+    except Exception as e:
+        die(f"Хаб {HUB_API} не отвечает: {e}")
+    global PROXY
+    PROXY = f"http://{urllib.parse.urlparse(HUB_API).hostname}:{n['port']}"
+    log(f"🔒 Нода хаба ({src} = {sel}): #{n['idx']} {n['name']} ({n['type']}, {n['server']}) → {PROXY}")
 
 
 def start_vpn(account_key):
@@ -674,7 +702,10 @@ def main():
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
-    account_key, cookies_name, vpn_name = resolve_account(idx)
+    if HUB_API:
+        account_key, cookies_name, vpn_name = "хаб", f"cookies_{idx}.json", None
+    else:
+        account_key, cookies_name, vpn_name = resolve_account(idx)
     cookies_path = COOKIES_DIR / cookies_name
     base = PROFILES_DIR / str(idx)
     chrome_dir = base / "chrome"
@@ -684,15 +715,18 @@ def main():
     chrome_dir.mkdir(parents=True, exist_ok=True)
     clean_singletons(chrome_dir)
 
-    log(f"▶ Аккаунт #{idx}: vless-ключ = {account_key}"
-        f"{f' (как у {vpn_name})' if vpn_name else ''} → куки: {cookies_path.name}")
+    log(f"▶ Аккаунт #{idx}: " + ("нода из vpnhub" if HUB_API else f"vless-ключ = {account_key}")
+        + f"{f' (как у {vpn_name})' if vpn_name else ''} → куки: {cookies_path.name}")
 
     ctx = None
     pw_cm = None
     try:
         # 1. VPN
-        log("🔒 Поднимаю прокси...")
-        start_vpn(account_key)
+        if HUB_API:
+            hub_select_node(idx)
+        else:
+            log("🔒 Поднимаю прокси...")
+            start_vpn(account_key)
         try:
             exit_geo = probe_exit()
         except Exception as e:

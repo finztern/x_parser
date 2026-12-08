@@ -13,6 +13,9 @@ runner.py — все парсеры в ОДНОМ контейнере.
   Селектор ноды: #12 | port:20011 | ip:1.2.3.4 | key:<ключ> | уникальный кусок тега (см. ./hubctl.sh nodes)
   Порядок выбора ноды для аккаунта N: bindings.conf → переменная NODE_N → vless.conf.
   START_SPREAD_SEC  пауза между запусками процессов (по умолчанию 2 с)
+
+Команды без перезапуска контейнера (файлы в status/runner_cmd/, их кладёт login.sh после логина):
+  restart_N   перезапустить процесс аккаунта N сразу (или запустить, если его ещё нет — например, новые куки)
 """
 import asyncio
 import glob
@@ -32,6 +35,8 @@ SPREAD       = float(os.getenv("START_SPREAD_SEC", "2"))
 RESTART_BASE = float(os.getenv("RESTART_BASE_SEC", "20"))
 RESTART_MAX  = float(os.getenv("RESTART_MAX_SEC", "300"))
 BAD_BINDING_WAIT = float(os.getenv("BAD_BINDING_WAIT_SEC", "600"))
+CMD_DIR      = os.path.join(os.getenv("STATUS_DIR", "/app/status"), "runner_cmd")
+POLL_SEC     = float(os.getenv("RUNNER_POLL_SEC", "5"))
 CHILD_CMD    = os.getenv("RUNNER_CMD", "").split() or [sys.executable, "-u", os.path.join(HERE, "main.py")]
 
 
@@ -113,12 +118,17 @@ def vless_key(url: str) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
 
+def _norm(sel: str) -> str:
+    """Ссылку vless:// вместо селектора превращаем в key:… (можно вставлять ссылку прямо в bindings.conf)."""
+    return f"key:{vless_key(sel)}" if sel.startswith("vless://") else sel
+
+
 def selector_for(n: int, bindings: dict, vless: dict):
     if n in bindings:
-        return bindings[n], "bindings.conf"
+        return _norm(bindings[n]), "bindings.conf"
     env = os.getenv(f"NODE_{n}", "").strip()
     if env:
-        return env, f"NODE_{n}"
+        return _norm(env), f"NODE_{n}"
     url = vless.get(n, "")
     if url.startswith("vless://"):
         return f"key:{vless_key(url)}", "vless.conf"
@@ -127,6 +137,26 @@ def selector_for(n: int, bindings: dict, vless: dict):
 
 # ── супервизор ────────────────────────────────────────────────────────────
 children = {}   # n → Process
+tasks    = {}   # n → asyncio.Task
+wake     = {}   # n → Event: «не жди паузу, перезапусти сейчас»
+CFG      = {}   # настройки, прочитанные при старте
+
+
+def make_env(n: int):
+    """Окружение процесса аккаунта N. → (env | None, причина). Файлы привязок читаем заново — правки подхватываются."""
+    cookies = os.path.join(COOKIES_DIR, f"cookies_{n}.json")
+    if not os.path.isfile(cookies):
+        return None, f"нет {cookies}"
+    sel, src = selector_for(n, read_kv(BINDINGS), read_kv(VLESS_FILE))
+    if not sel and os.getenv("VPN_HUB_API", "") and not os.getenv("ALLOW_NO_NODE"):
+        return None, f"нет привязки к ноде (bindings.conf / NODE_{n} / vless.conf)"
+    env = dict(os.environ, PARSER_INDEX=str(n), COOKIES_FILE=cookies, TOTAL_PARSERS=CFG["total"],
+               MAIN_QUERY=query_for(n, CFG["ranges"], CFG["default_q"]))
+    if sel:
+        env["NODE"] = sel
+    else:
+        env.pop("NODE", None)
+    return env, src
 
 
 async def pump(n: int, proc):
@@ -140,10 +170,25 @@ async def pump(n: int, proc):
             print(line if tag in line else f"{tag} {line}", flush=True)
 
 
-async def run_account(n: int, env: dict, delay: float):
-    await asyncio.sleep(delay)
+async def sleep_or_wake(n: int, seconds: float):
+    ev = wake[n]
+    try:
+        await asyncio.wait_for(ev.wait(), seconds)
+    except asyncio.TimeoutError:
+        pass
+    ev.clear()
+
+
+async def run_account(n: int, delay: float):
+    wake[n] = asyncio.Event()
+    await sleep_or_wake(n, delay)
     backoff = RESTART_BASE
     while True:
+        env, info = make_env(n)
+        if env is None:
+            log(f"⚠️ p{n}: пропуск — {info}; проверю через {BAD_BINDING_WAIT:.0f} с")
+            await sleep_or_wake(n, BAD_BINDING_WAIT)
+            continue
         started = time.time()
         proc = await asyncio.create_subprocess_exec(
             *CHILD_CMD, env=env, cwd=HERE, limit=1 << 20,
@@ -153,13 +198,47 @@ async def run_account(n: int, env: dict, delay: float):
         await pump(n, proc)
         rc = await proc.wait()
         children.pop(n, None)
+        if wake[n].is_set():                            # перезапуск по команде — без паузы
+            wake[n].clear()
+            log(f"p{n}: перезапуск по команде")
+            backoff = RESTART_BASE
+            continue
         if time.time() - started > 600:
             backoff = RESTART_BASE                      # работал долго — сбрасываем нарастающую паузу
         wait = BAD_BINDING_WAIT if rc == 2 else backoff
         log(f"p{n}: завершился с кодом {rc}, перезапуск через {wait:.0f} с")
-        await asyncio.sleep(wait)
+        await sleep_or_wake(n, wait)
         if rc != 2:
             backoff = min(backoff * 2, RESTART_MAX)
+
+
+async def watch_commands():
+    """status/runner_cmd/restart_N → перезапустить (или запустить) аккаунт N."""
+    while True:
+        await asyncio.sleep(POLL_SEC)
+        try:
+            names = os.listdir(CMD_DIR)
+        except OSError:
+            continue
+        for name in names:
+            m = re.fullmatch(r"restart_(\d+)", name)
+            if not m:
+                continue
+            n = int(m.group(1))
+            try:
+                os.remove(os.path.join(CMD_DIR, name))
+            except OSError:
+                pass
+            t = tasks.get(n)
+            if t is None or t.done():
+                log(f"команда: запуск p{n}")
+                tasks[n] = asyncio.create_task(run_account(n, 0))
+            else:
+                log(f"команда: перезапуск p{n}")
+                wake[n].set()
+                proc = children.get(n)
+                if proc is not None and proc.returncode is None:
+                    proc.terminate()
 
 
 async def stop_all():
@@ -178,45 +257,33 @@ async def amain():
     if not accounts:
         log(f"❌ нет аккаунтов: в {COOKIES_DIR} нет cookies_N.json (или пустой ACCOUNTS)")
         sys.exit(1)
-    ranges   = parse_query_ranges(os.getenv("QUERY_RANGES", ""))
-    default_q = os.getenv("MAIN_QUERY", "filter:replies lang:en")
-    bindings = read_kv(BINDINGS)
-    vless    = read_kv(VLESS_FILE)
-    total    = os.getenv("TOTAL_PARSERS") or str(max(accounts))
+    CFG.update(ranges=parse_query_ranges(os.getenv("QUERY_RANGES", "")),
+               default_q=os.getenv("MAIN_QUERY", "filter:replies lang:en"),
+               total=os.getenv("TOTAL_PARSERS") or str(max(accounts)))
 
-    plan, skipped = [], []
+    runnable = []
     for n in accounts:
-        cookies = os.path.join(COOKIES_DIR, f"cookies_{n}.json")
-        if not os.path.isfile(cookies):
-            skipped.append(f"p{n}: нет {cookies}")
-            continue
-        sel, src = selector_for(n, bindings, vless)
-        if not sel and os.getenv("VPN_HUB_API", "") and not os.getenv("ALLOW_NO_NODE"):
-            skipped.append(f"p{n}: нет привязки к ноде (bindings.conf / NODE_{n} / vless.conf)")
-            continue
-        env = dict(os.environ, PARSER_INDEX=str(n), COOKIES_FILE=cookies, TOTAL_PARSERS=total,
-                   MAIN_QUERY=query_for(n, ranges, default_q))
-        if sel:
-            env["NODE"] = sel
+        env, info = make_env(n)
+        if env is None:
+            log(f"⚠️ пропущен p{n}: {info}")
         else:
-            env.pop("NODE", None)
-        plan.append((n, env, src))
-
-    for s in skipped:
-        log(f"⚠️ пропущен {s}")
-    if not plan:
+            runnable.append(n)
+    if not runnable:
         log("❌ нечего запускать")
         sys.exit(1)
-    log(f"аккаунтов к запуску: {len(plan)} из {len(accounts)}, TOTAL_PARSERS={total}")
+    log(f"аккаунтов к запуску: {len(runnable)} из {len(accounts)}, TOTAL_PARSERS={CFG['total']}")
 
     loop = asyncio.get_running_loop()
-    tasks = [asyncio.create_task(run_account(n, env, i * SPREAD)) for i, (n, env, _) in enumerate(plan)]
+    for i, n in enumerate(runnable):
+        tasks[n] = asyncio.create_task(run_account(n, i * SPREAD))
+    watcher = asyncio.create_task(watch_commands())
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     await stop.wait()
     log("остановка…")
-    for t in tasks:
+    watcher.cancel()
+    for t in tasks.values():
         t.cancel()
     await stop_all()
 

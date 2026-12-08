@@ -43,6 +43,8 @@ class HelperTests(unittest.TestCase):
             sel, src = runner.selector_for(2, {}, {2: "vless://u@h:443#t"})
             self.assertTrue(sel.startswith("key:") and src == "vless.conf")
             self.assertEqual(runner.selector_for(9, {}, {}), (None, ""))
+            sel, _ = runner.selector_for(5, {5: "vless://u@h:443#t"}, {})      # ссылка прямо в bindings.conf
+            self.assertEqual(sel, runner.selector_for(2, {}, {2: "vless://u@h:443#t"})[0])
 
     def test_vless_key_matches_hub(self):
         from subparse import parse_line
@@ -79,6 +81,31 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("[p2] hello 2 ip:9.9.9.9 qb", out)
         self.assertGreaterEqual(out.count("[p1] hello"), 2)      # перезапустился после падения
         self.assertIn("перезапуск через", out)
+
+
+class RestartCommandTests(unittest.TestCase):
+    def test_restart_file_restarts_child(self):
+        import time
+        stub = "import os,time\nprint('up', os.environ['PARSER_INDEX'], flush=True)\ntime.sleep(60)\n"
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "status", "runner_cmd"))
+            open(os.path.join(d, "cookies_1.json"), "w").write("[]")
+            stub_path = os.path.join(d, "stub.py")
+            open(stub_path, "w").write(stub)
+            env = dict(os.environ, COOKIES_DIR=d, STATUS_DIR=os.path.join(d, "status"), BINDINGS_FILE="/nonexistent",
+                       VLESS_FILE="/nonexistent", RUNNER_CMD=f"{sys.executable} {stub_path}", START_SPREAD_SEC="0",
+                       RUNNER_POLL_SEC="0.5", ACCOUNTS="auto", NODE_1="#1", VPN_HUB_API="http://x")
+            p = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "runner.py")], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                time.sleep(1.5)
+                open(os.path.join(d, "status", "runner_cmd", "restart_1"), "w").close()
+                time.sleep(2.5)
+            finally:
+                p.terminate()
+            out = p.communicate(timeout=15)[0]
+        self.assertEqual(out.count("[p1] up 1"), 2, out)
+        self.assertIn("перезапуск по команде", out)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends xdotool \
 RUN mkdir -p /vpn /opt/login /app/cookies /app/profiles
 COPY vpn/gen_config.py /usr/local/bin/gen_config.py
 COPY login/ /opt/login/
+# те же правила выбора ноды аккаунта, что у parser/runner.py (режим хаба)
+COPY parser/runner.py /opt/login/runner_helpers.py
 RUN chmod +x /usr/local/bin/gen_config.py /opt/login/login.py
 
 WORKDIR /opt/login
