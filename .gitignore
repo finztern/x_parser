@@ -13,3 +13,4 @@ logs/
 *.tar.gz
 __pycache__/
 *.pyc
+hub_state/

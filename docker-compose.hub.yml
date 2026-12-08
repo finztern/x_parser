@@ -1,0 +1,70 @@
+# ═══════════════════════════════════════════════════════════════
+# Хаб: ОДИН контейнер vpnhub держит все ноды из подписки (vless + hysteria2).
+# У каждой ноды свой порт внутри docker-сети; парсер привязывается к ноде через NODE.
+#
+#   docker compose -f docker-compose.hub.yml up -d --build vpnhub
+#   ./hubctl.sh nodes            # посмотреть ноды и их порты
+#   ./hubctl.sh check all        # проверить, какие ноды живы
+#   docker compose -f docker-compose.hub.yml up -d --build parser_hub_1
+#
+# Порты наружу НЕ публикуются: достучаться до нод можно только из контейнеров этого проекта.
+# SUBSCRIPTION_URL берётся из .env (тот же, что у update_nodes.sh).
+# NODE — как парсер выбирает ноду:  #12 (номер) | port:20011 | ip:1.2.3.4 | кусок тега (должен быть уникальным)
+# ═══════════════════════════════════════════════════════════════
+name: x_hub
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  vpnhub:
+    build:
+      context: ./hub
+    container_name: vpnhub
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      SUBSCRIPTION_URL: "${SUBSCRIPTION_URL:-}"
+      SUB_PROXY:        "${SUB_PROXY:-}"
+      SUB_REFRESH_SEC:  "${SUB_REFRESH_SEC:-21600}"
+      LISTEN_BASE:      "${LISTEN_BASE:-20000}"
+      MAX_NODES:        "${MAX_NODES:-0}"
+    volumes:
+      - ./hub_state:/state
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9099/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # Тестовый парсер №1 через хаб (останови старый parser_1, пока проверяешь: куки у них общие)
+  parser_hub_1:
+    build:
+      context: ./parser
+    container_name: parser_hub_1
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      vpnhub:
+        condition: service_healthy
+    environment:
+      TARGET_URL:        "${TARGET_URL:-http://192.168.0.101:9000/store_item}"
+      MAX_TWEET_AGE_SEC: "10"
+      CURSOR_PAGES:      "0"
+      LOG_LEVEL:         "${LOG_LEVEL:-INFO}"
+      TOTAL_PARSERS:     "${TOTAL_PARSERS:-41}"
+      DEDUP:             "${DEDUP:-1}"
+      CADENCE:           "${CADENCE:-grid}"
+      FP_MODE:           "${FP_MODE:-auto}"
+      MAIN_QUERY:        "filter:replies lang:en"
+      COOKIES_FILE:      "/app/cookies/cookies_1.json"
+      PARSER_INDEX:      "1"
+      VPN_HUB_API:       "http://vpnhub:9099"
+      NODE:              "${NODE_1:-#1}"
+    volumes:
+      - ./cookies:/app/cookies:ro
+      - ./status:/app/status

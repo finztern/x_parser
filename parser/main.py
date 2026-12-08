@@ -27,6 +27,9 @@ from urllib.parse import urlparse
 import aiohttp
 import httpx
 
+import hubresolve
+hubresolve.apply()   # NODE=… → прокси ноды из vpnhub (до чтения HTTP_PROXY ниже и в client.py)
+
 try:  # TLS/HTTP2-отпечаток настоящего Chrome (режим с meta_N.json)
     from curl_cffi import requests as cffi_requests
     from curl_cffi.requests import exceptions as cffi_exc
