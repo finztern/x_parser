@@ -14,3 +14,4 @@ logs/
 __pycache__/
 *.pyc
 hub_state/
+bindings.conf

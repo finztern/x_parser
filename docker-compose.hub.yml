@@ -1,22 +1,22 @@
 # ═══════════════════════════════════════════════════════════════
-# Хаб: ОДИН контейнер vpnhub держит все ноды из подписки (vless + hysteria2).
-# У каждой ноды свой порт внутри docker-сети; парсер привязывается к ноде через NODE.
+# Хаб + все парсеры в двух контейнерах:
+#   vpnhub  — один mihomo на все ноды подписки (vless + hysteria2), у каждой ноды свой порт;
+#   parsers — один контейнер, внутри процесс на каждый аккаунт (runner.py), каждый ходит через СВОЮ ноду хаба.
 #
+#   touch bindings.conf                                    # один раз (можно пустой, см. bindings.conf.example)
 #   docker compose -f docker-compose.hub.yml up -d --build vpnhub
-#   ./hubctl.sh nodes            # посмотреть ноды и их порты
-#   ./hubctl.sh check all        # проверить, какие ноды живы
-#   docker compose -f docker-compose.hub.yml up -d --build parser_hub_1
+#   ACCOUNTS=1-3 docker compose -f docker-compose.hub.yml up -d --build parsers   # сначала на трёх аккаунтах
+#   docker compose -f docker-compose.hub.yml up -d --build parsers                 # потом на всех (cookies_N.json)
 #
-# Порты наружу НЕ публикуются: достучаться до нод можно только из контейнеров этого проекта.
-# SUBSCRIPTION_URL берётся из .env (тот же, что у update_nodes.sh).
-# NODE — как парсер выбирает ноду:  #12 (номер) | port:20011 | ip:1.2.3.4 | кусок тега (должен быть уникальным)
+# Какая нода у аккаунта N:  bindings.conf → NODE_N в .env → ссылка account_N из vless.conf (та же нода, что при логине).
+# Порты нод наружу НЕ публикуются. SUBSCRIPTION_URL берётся из .env.
 # ═══════════════════════════════════════════════════════════════
 name: x_hub
 
 x-logging: &default-logging
   driver: json-file
   options:
-    max-size: "10m"
+    max-size: "20m"
     max-file: "3"
 
 services:
@@ -29,6 +29,7 @@ services:
     environment:
       SUBSCRIPTION_URL: "${SUBSCRIPTION_URL:-}"
       SUB_PROXY:        "${SUB_PROXY:-}"
+      SUB_UA:           "${SUB_UA:-v2rayN/6.45}"
       SUB_REFRESH_SEC:  "${SUB_REFRESH_SEC:-21600}"
       LISTEN_BASE:      "${LISTEN_BASE:-20000}"
       MAX_NODES:        "${MAX_NODES:-0}"
@@ -41,30 +42,40 @@ services:
       retries: 3
       start_period: 60s
 
-  # Тестовый парсер №1 через хаб (останови старый parser_1, пока проверяешь: куки у них общие)
-  parser_hub_1:
+  parsers:
     build:
       context: ./parser
-    container_name: parser_hub_1
+    container_name: parsers
     restart: unless-stopped
+    init: true
     logging: *default-logging
+    command: ["python", "-u", "runner.py"]
     depends_on:
       vpnhub:
         condition: service_healthy
     environment:
+      # какие аккаунты: auto — все cookies/cookies_N.json | 1-41 | 1,3,5-7
+      ACCOUNTS:          "${ACCOUNTS:-auto}"
+      # запросы по группам аккаунтов (остальным — MAIN_QUERY)
+      QUERY_RANGES:      "${QUERY_RANGES:-1-14=filter:replies lang:en;15-28=filter:replies lang:en -filter:links;29-41=filter:replies lang:en -filter:videos}"
+      MAIN_QUERY:        "filter:replies lang:en"
+      TOTAL_PARSERS:     "${TOTAL_PARSERS:-41}"
+      VPN_HUB_API:       "http://vpnhub:9099"
+      START_SPREAD_SEC:  "${START_SPREAD_SEC:-2}"
       TARGET_URL:        "${TARGET_URL:-http://192.168.0.101:9000/store_item}"
       MAX_TWEET_AGE_SEC: "10"
       CURSOR_PAGES:      "0"
       LOG_LEVEL:         "${LOG_LEVEL:-INFO}"
-      TOTAL_PARSERS:     "${TOTAL_PARSERS:-41}"
       DEDUP:             "${DEDUP:-1}"
       CADENCE:           "${CADENCE:-grid}"
+      MAX_GLOBAL_SPACING_SEC: "${MAX_GLOBAL_SPACING_SEC:-4}"
+      SEARCH_COUNT:      "${SEARCH_COUNT:-20}"
       FP_MODE:           "${FP_MODE:-auto}"
-      MAIN_QUERY:        "filter:replies lang:en"
-      COOKIES_FILE:      "/app/cookies/cookies_1.json"
-      PARSER_INDEX:      "1"
-      VPN_HUB_API:       "http://vpnhub:9099"
-      NODE:              "${NODE_1:-#1}"
+      APPEND_LINKS:      "${APPEND_LINKS:-1}"
+      SEND_COLLECTED_AT: "${SEND_COLLECTED_AT:-1}"
+      QUERY_SEARCH_TIMELINE: "${QUERY_SEARCH_TIMELINE:-QpEaoQd4jrW8rPdMhYNQgA}"
     volumes:
       - ./cookies:/app/cookies:ro
       - ./status:/app/status
+      - ./vless.conf:/app/vless.conf:ro
+      - ./bindings.conf:/app/bindings.conf:ro
