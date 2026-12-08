@@ -128,10 +128,35 @@ def parse_line(line: str) -> dict:
     return p
 
 
+def _from_clash_yaml(raw) -> list:
+    """Подписка в формате Clash/mihomo (yaml с proxies:) → готовые прокси. Панели отдают её вместо base64 некоторым клиентам."""
+    try:
+        import yaml
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        data = yaml.safe_load(text)
+    except Exception:
+        return []
+    out = []
+    for p in (data.get("proxies") if isinstance(data, dict) else None) or []:
+        if isinstance(p, dict) and p.get("type") in ("vless", "hysteria2") and p.get("server") and p.get("port"):
+            p = dict(p)
+            p["name"] = str(p.get("name") or f"{p['server']}:{p['port']}")
+            p["_key"] = node_key(p)
+            out.append(p)
+    return out
+
+
 def parse_subscription(raw) -> tuple:
     """(proxies, skipped). skipped — список (причина, начало строки). Дубликаты по _key отбрасываются."""
     proxies, skipped, seen = [], [], set()
-    for line in decode_subscription(raw):
+    lines = decode_subscription(raw)
+    if not lines:                                    # не список ссылок — пробуем формат Clash
+        for p in _from_clash_yaml(raw):
+            if p["_key"] not in seen:
+                seen.add(p["_key"])
+                proxies.append(p)
+        return proxies, skipped
+    for line in lines:
         try:
             p = parse_line(line)
         except ValueError as e:

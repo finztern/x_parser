@@ -62,5 +62,19 @@ class SubTests(unittest.TestCase):
         self.assertEqual(node_key(parse_line(a)), node_key(parse_line(b)))
 
 
+class ClashYamlTests(unittest.TestCase):
+    def test_clash_yaml_subscription(self):
+        yml = """proxies:
+  - {name: DE-1, type: vless, server: 1.2.3.4, port: 443, uuid: 11111111-1111-1111-1111-111111111111, tls: true, network: ws}
+  - {name: HY-1, type: hysteria2, server: 5.6.7.8, port: 443, password: pw, sni: x.example}
+  - {name: SS-1, type: ss, server: 9.9.9.9, port: 8388, cipher: aes-128-gcm, password: p}
+"""
+        proxies, _ = parse_subscription(yml)
+        self.assertEqual(sorted(p["name"] for p in proxies), ["DE-1", "HY-1"])
+
+    def test_garbage_gives_nothing(self):
+        self.assertEqual(parse_subscription("<html>Just a moment</html>"), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,8 @@ from subparse import parse_subscription
 SUB_URL     = os.getenv("SUBSCRIPTION_URL", "").strip()
 SUB_FILE    = os.getenv("SUB_FILE", "").strip()                 # для проверок без сети
 SUB_PROXY   = os.getenv("SUB_PROXY", "").strip()
+# Многие панели отдают Clash-yaml, если видят «clash» в User-Agent; нам нужен обычный base64-список
+SUB_UA      = os.getenv("SUB_UA", "v2rayN/6.45")
 REFRESH_SEC = int(os.getenv("SUB_REFRESH_SEC", "21600"))
 BASE_PORT   = int(os.getenv("LISTEN_BASE", "20000"))
 MAX_NODES   = int(os.getenv("MAX_NODES", "0"))                   # 0 — без ограничения
@@ -57,7 +59,7 @@ def fetch_subscription() -> bytes:
         if not SUB_URL:
             raise RuntimeError("не задан SUBSCRIPTION_URL")
         handlers = [urllib.request.ProxyHandler({"http": SUB_PROXY, "https": SUB_PROXY})] if SUB_PROXY else []
-        req = urllib.request.Request(SUB_URL, headers={"User-Agent": "clash.meta/1.19"})
+        req = urllib.request.Request(SUB_URL, headers={"User-Agent": SUB_UA})
         data = urllib.request.build_opener(*handlers).open(req, timeout=40).read()
         if not data.strip():
             raise RuntimeError("подписка пустая")
@@ -189,7 +191,13 @@ def reload_mihomo():
 def apply_subscription(first: bool) -> bool:
     """Скачать подписку → собрать конфиг → (пере)запустить mihomo. False — ничего не поменялось/ошибка."""
     global nodes
-    proxies, skipped = parse_subscription(fetch_subscription())
+    raw = fetch_subscription()
+    proxies, skipped = parse_subscription(raw)
+    if not proxies and not skipped:
+        head = raw[:160].decode("utf-8", errors="replace").replace("\n", " ⏎ ")
+        log(f"❌ подписка получена ({len(raw)} байт), но нод в ней не нашлось. Начало ответа: {head!r}")
+        log("   подсказка: если там HTML/«Just a moment» — сайт подписки режет IP сервера (задай SUB_PROXY); "
+            "если JSON или yaml без vless/hysteria2 — проверь ссылку; можно сменить SUB_UA")
     bad_keys = load_bad()
     proxies = [p for p in proxies if p["_key"] not in bad_keys]      # известные битые не проверяем заново
     if MAX_NODES:
