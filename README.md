@@ -1,10 +1,10 @@
 # GQL Parser — прямые GraphQL-запросы к X (Twitter)
 
-Сбор реплаев X через GraphQL (SearchTimeline) с нескольких аккаунтов. Каждый аккаунт работает через **свою** VPN-ноду
+Сбор реплаев X через GraphQL (SearchByRawQuery) с нескольких аккаунтов. Каждый аккаунт работает через **свою** VPN-ноду
 (VLESS, mihomo) и отправляет найденные комментарии POST-ом в коллектор (`TARGET_URL`).
 
 ```
-vless.conf ──► vpn_N (mihomo) ◄── network_mode ── parser_N ──► X (SearchTimeline)
+vless.conf ──► vpn_N (mihomo) ◄── network_mode ── parser_N ──► X (SearchByRawQuery)
                                                        │
                                   замок-дедупликация ──┤──► коллектор (TARGET_URL)
                                   ./status (панель) ◄──┘
@@ -77,7 +77,7 @@ docker compose up -d --build      # или поднять все сразу (п�
 | `FP_MODE` | `auto` — запросы с отпечатком из `cookies/meta_N.json` (UA, sec-ch-ua, языки, TLS-профиль Chrome через curl_cffi); `legacy` — httpx и Chrome/120 | `auto` |
 | `APPEND_LINKS` | Дописывать в `content` все ссылки твита, которых нет в тексте (` --https://…`: внешние статьи, медиа, видео, превью, цитата) | `1` |
 | `SEND_COLLECTED_AT` | Отправлять `collected_at` в UTC | `1` |
-| `QUERY_SEARCH_TIMELINE` | queryId SearchTimeline (обновлять при «400 Bad Request») | `flaR-PUMshxFWZWPNpq4zA` |
+| `QUERY_SEARCH_TIMELINE` | queryId SearchByRawQuery (обновлять при «400 Bad Request») | `QpEaoQd4jrW8rPdMhYNQgA` |
 | `LOG_LEVEL` | Уровень логов | `INFO` |
 
 Параметры, заданные прямо в `docker-compose.yml` (`x-parser-env` и блоки сервисов): `MAX_TWEET_AGE_SEC=10` (макс. возраст
@@ -113,10 +113,12 @@ docker compose up -d --build      # или поднять все сразу (п�
 X периодически меняет queryId. Обновить без пересборки:
 
 1. Chrome → DevTools → Network → XHR; на x.com сделай любой поиск.
-2. В списке найди запрос `SearchTimeline`, из URL скопируй ID: `/i/api/graphql/{ВОТ_ЭТО}/SearchTimeline`.
+2. В списке найди запрос `SearchByRawQuery`, из URL скопируй ID: `https://api.x.com/graphql/{ВОТ_ЭТО}/SearchByRawQuery`.
 3. В `.env`: `QUERY_SEARCH_TIMELINE=новый_id`, затем `docker compose up -d`.
 
-Если после этого ошибка остаётся, могли измениться `features` — они в `parser/endpoints.py`.
+Если после этого ошибка остаётся, могли измениться переменные запроса (`variables`, relay-флаги) — они в `parser/endpoints.py`
+(`SEARCH_RELAY_FLAGS`). Параметра `features` у `SearchByRawQuery` нет. Для сверки сохрани HAR (Network → Save all as HAR)
+и сравни `variables` в запросе с тем, что собирает `search_timeline_variables()`.
 
 ## VLESS-ссылки (vless.conf)
 

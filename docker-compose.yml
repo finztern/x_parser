@@ -30,7 +30,7 @@ x-parser-env: &parser-env
   FP_MODE:           "${FP_MODE:-auto}"        # auto — отпечаток из cookies/meta_N.json; legacy — как раньше (httpx, Chrome/120)
   APPEND_LINKS:      "${APPEND_LINKS:-1}"      # дописывать в content все ссылки твита как « --https://…»
   SEND_COLLECTED_AT: "${SEND_COLLECTED_AT:-1}" # отправлять collected_at в UTC
-  QUERY_SEARCH_TIMELINE: "${QUERY_SEARCH_TIMELINE:-flaR-PUMshxFWZWPNpq4zA}"   # queryId SearchTimeline; при «400 Bad Request» — обнови   # только для auto: макс. шаг между запросами всех аккаунтов
+  QUERY_SEARCH_TIMELINE: "${QUERY_SEARCH_TIMELINE:-QpEaoQd4jrW8rPdMhYNQgA}"   # queryId SearchTimeline; при «400 Bad Request» — обнови   # только для auto: макс. шаг между запросами всех аккаунтов
 
 x-logging: &default-logging
   driver: json-file

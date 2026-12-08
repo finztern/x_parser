@@ -1,19 +1,27 @@
 """
-endpoints.py — САМЫЙ АКТУАЛЬНЫЙ Query ID (24.03.2026 18:53+)
+endpoints.py — GraphQL-эндпоинты X.
+
+Поиск (с 12.2026): операция SearchByRawQuery на api.x.com (раньше SearchTimeline на x.com/i/api).
+  GET https://api.x.com/graphql/{queryId}/SearchByRawQuery?variables={...}
+  Параметра `features` больше нет — только `variables` (компактный JSON, как у веб-клиента).
+Обновлять queryId: DevTools → Network → фильтр «SearchByRawQuery» → ID из URL (см. README).
 """
 
 import json
 import os
 
-BASE_URL = "https://x.com/i/api/graphql"
+BASE_URL        = os.getenv("GQL_BASE_URL",      "https://api.x.com/graphql")
+# Для Home* остаётся старый хост — эти эндпоинты в этой правке не трогали
+BASE_URL_LEGACY = "https://x.com/i/api/graphql"
 
-# ── САМЫЙ СВЕЖИЙ Query ID ───────────────────────────────────────────────────
-# SearchTimeline / Home* — держим в синхроне с twikit main (twikit/client/gql.py)
-QUERY_SEARCH_TIMELINE      = os.getenv("QUERY_SEARCH_TIMELINE",      "flaR-PUMshxFWZWPNpq4zA")
+# ── Query ID ────────────────────────────────────────────────────────────────
+# Имя переменной окружения оставлено прежним (QUERY_SEARCH_TIMELINE), чтобы не ломать .env / compose.
+QUERY_SEARCH_TIMELINE      = os.getenv("QUERY_SEARCH_TIMELINE",      "QpEaoQd4jrW8rPdMhYNQgA")
 QUERY_HOME_LATEST_TIMELINE = os.getenv("QUERY_HOME_LATEST_TIMELINE", "U0cdisy7QFIoTfu3-Okw0A")
 QUERY_HOME_TIMELINE        = os.getenv("QUERY_HOME_TIMELINE",        "-X_hcgQzmHGl29-UXxz4sw")
+SEARCH_OPERATION           = "SearchByRawQuery"
 
-# twikit.constants.FEATURES — то же, что передаёт GQLClient.search_timeline()
+# Home* — старые features (поиск их больше не использует)
 FEATURES_SEARCH_TIMELINE_DICT = {
     "creator_subscriptions_tweet_preview_api_enabled": True,
     "c9s_tweet_anatomy_moderator_badge_enabled": True,
@@ -39,33 +47,49 @@ FEATURES_SEARCH_TIMELINE_DICT = {
 }
 FEATURES_TIMELINE = json.dumps(FEATURES_SEARCH_TIMELINE_DICT)
 
+# Relay-флаги из реального запроса веб-клиента (HAR от 07.12.2026).
+# Если X начнёт отвечать 400 — сверь этот список с DevTools.
+SEARCH_RELAY_FLAGS = {
+    "withMediaGridTweet": False,
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
+    "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": True,
+    "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider": True,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": True,
+    "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": True,
+    "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": True,
+    "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": True,
+    "__relay_internal__pv__timelineuserbioautotranslationrelayprovider": True,
+}
 
-def search_timeline_variables(query: str, count: int = 20, cursor: str = None) -> dict:
+
+def _dumps(obj) -> str:
+    """Компактный JSON — как JSON.stringify в браузере."""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
+def search_timeline_variables(query: str, count: int = 20, cursor: str = None,
+                              product: str = "Latest") -> dict:
     variables = {
         "rawQuery": query,
-        "count": count,
+        "product": product,
         "querySource": "typed_query",
-        "product": "Latest",
+        "count": count,
+        "cursor": cursor,          # null на первой странице — так шлёт веб-клиент
     }
-    if cursor:
-        variables["cursor"] = cursor
+    variables.update(SEARCH_RELAY_FLAGS)
     return variables
 
 
 def search_timeline_params(query: str, count: int = 20, cursor: str = None) -> dict:
-    # json.dumps без separators — как twikit.utils.flatten_params (пробелы после : и ,)
-    variables = search_timeline_variables(query, count, cursor)
-    return {
-        "variables": json.dumps(variables),
-        "features": FEATURES_TIMELINE,
-    }
+    # Только variables: параметра features в SearchByRawQuery нет
+    return {"variables": _dumps(search_timeline_variables(query, count, cursor))}
 
 
 def search_timeline_post_body(query: str, count: int = 20, cursor: str = None) -> dict:
-    """Тело POST как twikit GQLClient.gql_post (dict, не строки)."""
+    """Тело POST (запасной путь при пустом/404 ответе на GET)."""
     return {
         "variables": search_timeline_variables(query, count, cursor),
-        "features": FEATURES_SEARCH_TIMELINE_DICT,
         "queryId": QUERY_SEARCH_TIMELINE,
     }
 
@@ -89,13 +113,13 @@ def home_latest_timeline_params(count: int = 40, cursor: str = None) -> dict:
 
 
 def url_search() -> str:
-    return f"{BASE_URL}/{QUERY_SEARCH_TIMELINE}/SearchTimeline"
+    return f"{BASE_URL}/{QUERY_SEARCH_TIMELINE}/{SEARCH_OPERATION}"
 
 def url_home_latest() -> str:
-    return f"{BASE_URL}/{QUERY_HOME_LATEST_TIMELINE}/HomeLatestTimeline"
+    return f"{BASE_URL_LEGACY}/{QUERY_HOME_LATEST_TIMELINE}/HomeLatestTimeline"
 
 def url_home() -> str:
-    return f"{BASE_URL}/{QUERY_HOME_TIMELINE}/HomeTimeline"
+    return f"{BASE_URL_LEGACY}/{QUERY_HOME_TIMELINE}/HomeTimeline"
 
 
 MAIN_QUERY = os.getenv("MAIN_QUERY", "filter:replies min_faves:0 lang:en")

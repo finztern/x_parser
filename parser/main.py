@@ -314,13 +314,14 @@ class XSearcher:
                 "accept-language":           fp["accept_language"],
                 "authorization":             f"Bearer {BEARER_TOKEN}",
                 "content-type":              "application/json",
+                "origin":                    "https://x.com",
                 "referer":                   "https://x.com/",
                 "sec-ch-ua":                 fp["sec_ch_ua"],
                 "sec-ch-ua-mobile":          fp["sec_ch_ua_mobile"],
                 "sec-ch-ua-platform":        fp["sec_ch_ua_platform"],
                 "sec-fetch-dest":            "empty",
                 "sec-fetch-mode":            "cors",
-                "sec-fetch-site":            "same-origin",
+                "sec-fetch-site":            "same-site",      # x.com → api.x.com
                 "user-agent":                fp["user_agent"],
                 "x-client-transaction-id":   "",          # значение подставляет search_once
                 "x-csrf-token":              self._csrf,
@@ -338,6 +339,7 @@ class XSearcher:
             "Accept-Language":            "en-US,en;q=0.9",
             "Accept-Encoding":            "gzip, deflate",
             "Referer":                    "https://x.com/",
+            "Origin":                     "https://x.com",
             "content-type":               "application/json",
             "x-twitter-auth-type":        "OAuth2Session",
             "x-csrf-token":               self._csrf,
@@ -347,7 +349,7 @@ class XSearcher:
             "Connection":                 "keep-alive",
             "Sec-Fetch-Dest":             "empty",
             "Sec-Fetch-Mode":             "cors",
-            "Sec-Fetch-Site":             "same-origin",
+            "Sec-Fetch-Site":             "same-site",
             "TE":                         "trailers",
         }
 

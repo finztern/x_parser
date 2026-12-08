@@ -2,7 +2,7 @@
 extractors.py — парсинг GraphQL ответов Twitter в унифицированные dict.
 
 Поддерживает:
-  - SearchTimeline
+  - SearchByRawQuery (новая схема, snake_case) и старый SearchTimeline
   - HomeLatestTimeline / HomeTimeline
 
 Возвращает только реплаи (external_parent_id != "").
@@ -25,12 +25,17 @@ _CARD_IMAGE_KEYS = ("thumbnail_image_original", "thumbnail_image_x_large", "thum
 
 
 def _extra_links(result: dict, legacy: dict, text: str, own_url: str) -> list:
-    """Все ссылки твита, которых ещё нет в тексте: t.co и настоящие адреса, медиа, видео, превью, цитата."""
+    """Все ссылки твита, которых ещё нет в тексте: t.co и настоящие адреса, медиа, видео, превью, цитата.
+
+    Понимает обе схемы: старую (legacy.entities / extended_entities) и новую
+    SearchByRawQuery (result.url_entities / media_entities2).
+    """
     links = []
     ent = legacy.get("entities") or {}
-    for u in ent.get("urls") or []:                                   # ссылки на внешние страницы
+    for u in list(ent.get("urls") or []) + list(result.get("url_entities") or []):   # внешние страницы
         links += [u.get("url"), u.get("expanded_url")]
-    media = list(ent.get("media") or []) + list((legacy.get("extended_entities") or {}).get("media") or [])
+    media = (list(ent.get("media") or []) + list((legacy.get("extended_entities") or {}).get("media") or [])
+             + list(result.get("media_entities2") or []))
     for m in media:                                                   # фото / видео / gif
         links += [m.get("url"), m.get("media_url_https")]
         variants = [v for v in ((m.get("video_info") or {}).get("variants") or [])
@@ -88,40 +93,60 @@ def _fmt_date(raw: str) -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def _fmt_ms(ms) -> str:
+    """created_at_ms (мс с 1970, UTC) → ISO8601, формат тот же, что у _fmt_date."""
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 def _parse_tweet(ic: dict) -> Optional[dict]:
-    """Парсит itemContent в унифицированный tweet dict. None если не подходит."""
-    if ic.get("itemType") != "TimelineTweet":
+    """Парсит itemContent в унифицированный tweet dict. None если не подходит.
+
+    Новая схема (SearchByRawQuery): __typename, details.full_text / created_at_ms, counts.*,
+    reply_to_results.rest_id, core.user_results.result.core.screen_name.
+    Старая схема (legacy.*) остаётся как запасной путь.
+    """
+    kind = ic.get("__typename") or ic.get("itemType")
+    if kind != "TimelineTweet":
         return None
-    if ic.get("promotedMetadata"):
+    if ic.get("promotedMetadata") or ic.get("promoted_metadata"):
         return None  # Реклама
 
-    result = ic.get("tweet_results", {}).get("result", {})
+    result = (ic.get("tweet_results") or {}).get("result") or {}
     if not result:
         return None
 
     # TweetWithVisibilityResults — разворачиваем
     if result.get("__typename") == "TweetWithVisibilityResults":
-        result = result.get("tweet", {})
+        result = result.get("tweet") or {}
 
     typename = result.get("__typename", "")
-    if typename in ("TweetTombstone", "") or not typename:
+    if not typename or typename in ("TweetTombstone", "TweetUnavailable"):
         return None
 
-    legacy = result.get("legacy", {})
-    if not legacy:
+    legacy  = result.get("legacy") or {}
+    details = result.get("details") or {}
+    counts  = result.get("counts") or {}
+    if not legacy and not details:
         return None
 
     # Только реплаи
-    parent_id = legacy.get("in_reply_to_status_id_str", "")
+    parent_id = (
+        (result.get("reply_to_results") or {}).get("rest_id")
+        or legacy.get("in_reply_to_status_id_str")
+        or ""
+    )
     if not parent_id:
         return None
 
     # Не берём ретвиты
-    text = legacy.get("full_text", "").strip()
+    text = (details.get("full_text") or legacy.get("full_text") or "").strip()
     if not text or text.startswith("RT @"):
         return None
 
-    tweet_id = legacy.get("id_str") or result.get("rest_id", "")
+    tweet_id = result.get("rest_id") or legacy.get("id_str") or ""
     if not tweet_id:
         return None
 
@@ -129,16 +154,14 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
         return None  # Дубликат
 
     # Автор
-    ur        = result.get("core", {}).get("user_results", {}).get("result", {})
+    ur = ((result.get("core") or {}).get("user_results") or {}).get("result") or {}
     if ur.get("__typename") == "UserUnavailable":
         return None
 
-    uid       = ur.get("rest_id", "")
-    ur_core   = ur.get("core", {})
-    ur_legacy = ur.get("legacy", {})
+    uid         = ur.get("rest_id", "")
     screen_name = (
-        ur_core.get("screen_name", "")
-        or ur_legacy.get("screen_name", "")
+        (ur.get("core") or {}).get("screen_name", "")
+        or (ur.get("legacy") or {}).get("screen_name", "")
         or ""
     ).strip()
 
@@ -154,17 +177,23 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
         if extra:
             content = text + "".join(f" --{link}" for link in extra)
 
+    # Дата: новая схема — created_at_ms, старая — legacy.created_at
+    if details.get("created_at_ms"):
+        created = _fmt_ms(details["created_at_ms"])
+    else:
+        created = _fmt_date(legacy.get("created_at", ""))
+
     # Метрики
-    likes    = legacy.get("favorite_count", 0)
-    retweets = legacy.get("retweet_count", 0)
-    replies  = legacy.get("reply_count", 0)
+    likes    = counts.get("favorite_count", legacy.get("favorite_count", 0))
+    retweets = counts.get("retweet_count",  legacy.get("retweet_count", 0))
+    replies  = counts.get("reply_count",    legacy.get("reply_count", 0))
 
     return {
         "content":            content,
         "_plain":             text,     # служебное (в коллектор не уходит): текст без дописанных ссылок
         "author":             author_hash,
         "username":           screen_name,
-        "created_at":         _fmt_date(legacy.get("created_at", "")),
+        "created_at":         created,
         "url":                own_url,
         "external_id":        tweet_id,
         "external_parent_id": parent_id,
@@ -178,47 +207,56 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
     }
 
 
+def _item_content(item: dict) -> dict:
+    """itemContent новой схемы лежит в item["content"], старой — в item["itemContent"]."""
+    return item.get("itemContent") or item.get("content") or {}
+
+
+def _is_bottom_cursor(content: dict) -> bool:
+    return (content.get("cursorType") or content.get("cursor_type")) == "Bottom"
+
+
 def _walk_instructions(instructions: list) -> tuple[list, Optional[str]]:
     """
-    Обходит instructions GraphQL ответа.
+    Обходит instructions GraphQL ответа (старая схема: type/entryType/itemContent,
+    новая: __typename/entry_id/content).
     Возвращает (tweets, next_cursor).
     """
     tweets      = []
     next_cursor = None
 
     for instr in instructions:
-        itype = instr.get("type", "")
+        itype = instr.get("type") or instr.get("__typename") or ""
 
         if itype == "TimelineAddEntries":
             for entry in instr.get("entries", []):
-                entry_id = entry.get("entryId", "")
-                content  = entry.get("content", {})
-                etype    = content.get("entryType", "")
+                content = entry.get("content", {})
+                etype   = content.get("entryType") or content.get("__typename") or ""
 
                 # Курсор для пагинации
                 if etype == "TimelineTimelineCursor":
-                    if content.get("cursorType") == "Bottom":
+                    if _is_bottom_cursor(content):
                         next_cursor = content.get("value")
                     continue
 
                 if etype == "TimelineTimelineItem":
-                    t = _parse_tweet(content.get("itemContent", {}))
+                    t = _parse_tweet(_item_content(content))
                     if t:
                         tweets.append(t)
 
                 elif etype == "TimelineTimelineModule":
+                    # Модуль = цепочка беседы (в Top); реплаи из неё берём так же, как одиночные
                     for iw in content.get("items", []):
-                        t = _parse_tweet(iw.get("item", {}).get("itemContent", {}))
+                        t = _parse_tweet(_item_content(iw.get("item", {})))
                         if t:
                             tweets.append(t)
 
         elif itype == "TimelineReplaceEntry":
             # Обновлённый курсор
-            entry   = instr.get("entry", {})
-            content = entry.get("content", {})
-            if content.get("entryType") == "TimelineTimelineCursor":
-                if content.get("cursorType") == "Bottom":
-                    next_cursor = content.get("value")
+            content = (instr.get("entry") or {}).get("content", {})
+            etype   = content.get("entryType") or content.get("__typename") or ""
+            if etype == "TimelineTimelineCursor" and _is_bottom_cursor(content):
+                next_cursor = content.get("value")
 
     return tweets, next_cursor
 
