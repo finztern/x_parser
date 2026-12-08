@@ -42,7 +42,7 @@ from telemetry import Telemetry
 from dedup import Claims
 from cadence import Cadence
 
-from extractors import extract_search_timeline
+from extractors import auth_error_hint, extract_search_timeline
 from endpoints import (
     search_timeline_params,
     search_timeline_post_body,
@@ -285,6 +285,7 @@ class XSearcher:
         self._proxy   = proxy
         self._csrf    = cookies.get("ct0", "")
         self._session = None
+        self._auth_hint = ""
         self._fp      = fp   # отпечаток из meta_N.json или None (старый режим)
 
     def _nav_headers(self):
@@ -403,8 +404,10 @@ class XSearcher:
     async def _parse_resp(self, resp) -> tuple[list, str | None]:
         try:
             data = resp.json()
+            self._auth_hint = ""
             if isinstance(data, dict) and data.get("errors"):
                 log.warning(f"ERR graphql {data.get('errors')[:1]}")
+                self._auth_hint = auth_error_hint(data)
             return extract_search_timeline(data)
         except Exception as e:
             log.error(f"ERR json {e}")
@@ -436,6 +439,9 @@ class XSearcher:
 
         if resp.status_code == 200:
             tweets, cur = await self._parse_resp(resp)
+            if self._auth_hint and not tweets:     # HTTP 200, но аккаунт заблокирован/протух → карантин, а не долбёжка
+                _tm.search_error(403, self._auth_hint)
+                return [], None, False
             _tm.search_ok(len(tweets))
             return tweets, cur, False
 
@@ -460,6 +466,9 @@ class XSearcher:
             _limiter.update(resp2.headers)
             if resp2.status_code == 200:
                 tweets, cur = await self._parse_resp(resp2)
+                if self._auth_hint and not tweets:
+                    _tm.search_error(403, self._auth_hint)
+                    return [], None, False
                 _tm.search_ok(len(tweets))
                 return tweets, cur, False
             if resp2.status_code == 429 or "rate limit exceeded" in (resp2.text or "").lower():

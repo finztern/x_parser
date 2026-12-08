@@ -261,6 +261,24 @@ def _walk_instructions(instructions: list) -> tuple[list, Optional[str]]:
     return tweets, next_cursor
 
 
+# Ошибки GraphQL, после которых аккаунту нечего делать: код X → пометка для панели/логов
+_AUTH_ERROR_CODES = {326: "locked", 64: "suspended", 141: "suspended", 32: "bad_token", 215: "bad_token", 89: "bad_token"}
+
+
+def auth_error_hint(data) -> str:
+    """Новый API отвечает на закрытый аккаунт HTTP 200 + errors[] (а не 401/403).
+    → "locked" / "suspended" / "bad_token", либо "" если ошибок авторизации нет."""
+    if not isinstance(data, dict):
+        return ""
+    for err in data.get("errors") or []:
+        if not isinstance(err, dict):
+            continue
+        code = err.get("code") or (err.get("extensions") or {}).get("code")
+        if code in _AUTH_ERROR_CODES:
+            return _AUTH_ERROR_CODES[code]
+    return ""
+
+
 def extract_search_timeline(data: dict) -> tuple[list, Optional[str]]:
     instructions = (
         data.get("data", {})

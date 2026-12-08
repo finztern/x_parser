@@ -55,6 +55,22 @@ class ExtractorTests(unittest.TestCase):
         self.assertTrue(all(isinstance(t["content"], str) for t in tweets))
 
 
+class AuthErrorTests(unittest.TestCase):
+    def test_locked_326(self):
+        data = {"errors": [{"code": 326, "extensions": {"code": 326, "name": "AuthorizationError"},
+                            "message": "this account is temporarily locked"}]}
+        self.assertEqual(extractors.auth_error_hint(data), "locked")
+
+    def test_suspended_and_bad_token(self):
+        self.assertEqual(extractors.auth_error_hint({"errors": [{"code": 64}]}), "suspended")
+        self.assertEqual(extractors.auth_error_hint({"errors": [{"extensions": {"code": 32}}]}), "bad_token")
+
+    def test_no_auth_error(self):
+        self.assertEqual(extractors.auth_error_hint({"errors": [{"code": 88}]}), "")
+        self.assertEqual(extractors.auth_error_hint({"data": {}}), "")
+        self.assertEqual(extractors.auth_error_hint(None), "")
+
+
 class EndpointTests(unittest.TestCase):
     def test_url(self):
         self.assertEqual(
