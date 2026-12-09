@@ -43,6 +43,7 @@ class Telemetry:
         self.last_error = ""
         self.last_error_ts = 0.0
         self.consec_auth = 0
+        self.quiet_until = 0.0     # до этого момента (unix) аккаунт спит по тихим часам
         self.last_auth_status = 0
         self.auth_hint = ""
         self.fatal_msg = ""
@@ -131,6 +132,8 @@ class Telemetry:
         now = now or time.time()
         if self.fatal_msg:
             return "error", self.fatal_msg
+        if self.quiet_until and now < self.quiet_until:
+            return "quiet", "тихие часы до " + time.strftime("%H:%M", time.localtime(self.quiet_until))
         if self.consec_auth >= AUTH_STRIKES:
             what = f"{self.auth_hint} " if self.auth_hint else ""
             return "auth", f"{what}HTTP {self.last_auth_status} ×{self.consec_auth}"

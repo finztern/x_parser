@@ -22,11 +22,12 @@ import signal
 import sys
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import aiohttp
 import httpx
 
+import quiet
 import hubresolve
 hubresolve.apply()   # NODE=… → прокси ноды из vpnhub (до чтения HTTP_PROXY ниже и в client.py)
 
@@ -413,11 +414,20 @@ class XSearcher:
             log.error(f"ERR json {e}")
             return [], None
 
+    @staticmethod
+    def _set_referer(h: dict, query: str):
+        """Настоящий клиент шлёт поисковые XHR с referer страницы поиска, а не главной."""
+        ref = f"https://x.com/search?q={quote_plus(query)}&src=typed_query&f=live"
+        for k in ("referer", "Referer"):
+            if k in h:
+                h[k] = ref
+
     async def search_once(self, query: str, cursor: str | None = None) -> tuple[list, str | None, bool]:
         url  = url_search()
         path = urlparse(url).path
         h    = dict(self._headers())
         h["x-client-transaction-id"] = generate_transaction_id("GET", path)
+        self._set_referer(h, query)
 
         try:
             resp = await self._session.get(
@@ -453,6 +463,7 @@ class XSearcher:
         if resp.status_code == 404 or not (resp.text or "").strip():
             h2 = dict(self._headers())
             h2["x-client-transaction-id"] = generate_transaction_id("POST", path)
+            self._set_referer(h2, query)
             try:
                 resp2 = await self._session.post(
                     url,
@@ -610,6 +621,16 @@ async def _process_tweets(tweets: list, sender: Sender, now: datetime | None = N
     return ok, skipped_age
 
 
+QUIET_HOURS      = os.getenv("QUIET_HOURS", "").strip()
+QUIET_TZ         = os.getenv("QUIET_TZ", "").strip()
+QUIET_JITTER_MIN = int(os.getenv("QUIET_JITTER_MIN", "40"))
+
+
+def _fp_tz(searcher) -> str:
+    fp = getattr(searcher, "_fp", None) or {}
+    return fp.get("tz") or ""
+
+
 # ── Search loop ───────────────────────────────────────────────────────────────
 async def search_loop(searcher: XSearcher, sender: Sender):
     round_n = 0
@@ -626,6 +647,18 @@ async def search_loop(searcher: XSearcher, sender: Sender):
                 await asyncio.sleep(QUARANTINE_SEC)
                 _tm.consec_auth = max(0, QUARANTINE_AFTER - 1)   # после паузы — одна проба
                 continue
+
+            if QUIET_HOURS:
+                qe = quiet.quiet_end(datetime.now(timezone.utc), QUIET_HOURS, QUIET_TZ or _fp_tz(searcher),
+                                     key=f"p{PARSER_INDEX}", jitter_min=QUIET_JITTER_MIN)
+                if qe is not None:
+                    log.info(f"[p{PARSER_INDEX}] тихие часы до {qe.astimezone().strftime('%H:%M')} — не опрашиваю")
+                    _tm.quiet_until = qe.timestamp()
+                    while time.time() < qe.timestamp():
+                        _tm.flush()
+                        await asyncio.sleep(min(60.0, max(1.0, qe.timestamp() - time.time())))
+                    _tm.quiet_until = 0.0
+                    continue
 
             await _limiter.wait_for_round()
 

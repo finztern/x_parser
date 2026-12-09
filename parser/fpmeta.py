@@ -109,6 +109,7 @@ def load_fingerprint(cookies_file: str, cookies: dict):
         "sec_ch_ua_platform": meta.get("sec_ch_ua_platform") or '"Linux"',
         "sec_ch_ua_mobile": meta.get("sec_ch_ua_mobile") or "?0",
         "accept_language": meta.get("accept_language") or format_accept_language(langs),
+        "tz": meta.get("timezone") or "",     # пояс выходной ноды (для тихих часов)
         # язык интерфейса X: берём из куки lang (она выставляется при логине), иначе из локали
         "client_language": (cookies.get("lang") or meta.get("client_language")
                             or langs[0].split("-")[0] or "en"),

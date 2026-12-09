@@ -2,3 +2,4 @@ twikit==2.3.3
 aiohttp==3.9.5
 orjson==3.10.3
 curl_cffi
+tzdata
