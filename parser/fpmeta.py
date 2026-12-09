@@ -68,6 +68,32 @@ def pick_impersonate(major: int):
     return f"chrome{best}"
 
 
+_OS_MARKERS = (("Windows NT", '"Windows"'), ("Macintosh", '"macOS"'), ("Android", '"Android"'),
+               ("X11; Linux", '"Linux"'), ("CrOS", '"Chrome OS"'))
+
+
+def consistency_problems(fp: dict) -> list:
+    """Сверка частей отпечатка между собой. → список текстовых замечаний (пусто — всё согласовано)."""
+    out = []
+    ua, sec = fp.get("user_agent", ""), fp.get("sec_ch_ua", "")
+    m = re.search(r"Chrome/(\d+)", ua)
+    ua_major = int(m.group(1)) if m else None
+    sec_majors = {int(v) for v in re.findall(r'"(?:Chromium|Google Chrome)";v="(\d+)"', sec)}
+    if ua_major is not None and sec_majors and sec_majors != {ua_major}:
+        out.append(f"версия в UA (Chrome {ua_major}) и в sec-ch-ua ({sorted(sec_majors)}) не совпадают")
+    imp = fp.get("impersonate") or ""
+    if ua_major is not None and imp.startswith("chrome") and imp[6:].isdigit() and int(imp[6:]) != ua_major:
+        out.append(f"заявлен Chrome {ua_major}, а TLS/HTTP2 как у {imp}")
+    for marker, plat in _OS_MARKERS:
+        if marker in ua:
+            if fp.get("sec_ch_ua_platform") != plat:
+                out.append(f"ОС в UA ({marker}) и sec-ch-ua-platform ({fp.get('sec_ch_ua_platform')}) не совпадают")
+            break
+    if ("Mobile" in ua) != (fp.get("sec_ch_ua_mobile") == "?1"):
+        out.append("признак mobile в UA и в sec-ch-ua-mobile не совпадают")
+    return out
+
+
 def load_fingerprint(cookies_file: str, cookies: dict):
     """Возвращает dict с отпечатком или None (тогда — старое поведение)."""
     if os.getenv("FP_MODE", "auto").lower() == "legacy":
@@ -101,11 +127,19 @@ def load_fingerprint(cookies_file: str, cookies: dict):
                     f"Обнови curl_cffi: docker compose build --no-cache parser_N")
 
     langs = meta.get("languages") or ["en-US", "en"]
-    return {
+    sec_ch_ua = meta.get("sec_ch_ua") or chrome_sec_ch_ua(major)
+    # Заголовки должны соответствовать тому, как реально выглядит TLS/HTTP2 (профиль curl_cffi), а не версии настоящего
+    # браузера логина: если ближайший профиль старше/новее, заявляем версию профиля. FP_ALIGN=0 — не менять.
+    if imp_major != major and os.getenv("FP_ALIGN", "1").lower() not in ("0", "false", "no", "off"):
+        log.info(f"fingerprint: Chrome {major} → заголовки приведены к профилю TLS {imp} (UA и sec-ch-ua: {imp_major})")
+        ua = re.sub(r"Chrome/\d+", f"Chrome/{imp_major}", ua)
+        sec_ch_ua = chrome_sec_ch_ua(imp_major)
+        major = imp_major
+    fp = {
         "user_agent": ua,
         "major": major,
         "impersonate": imp,
-        "sec_ch_ua": meta.get("sec_ch_ua") or chrome_sec_ch_ua(major),
+        "sec_ch_ua": sec_ch_ua,
         "sec_ch_ua_platform": meta.get("sec_ch_ua_platform") or '"Linux"',
         "sec_ch_ua_mobile": meta.get("sec_ch_ua_mobile") or "?0",
         "accept_language": meta.get("accept_language") or format_accept_language(langs),
@@ -116,3 +150,6 @@ def load_fingerprint(cookies_file: str, cookies: dict):
         "exit_cc": (meta.get("exit") or {}).get("cc"),
         "meta_path": path,
     }
+    for problem in consistency_problems(fp):
+        log.warning(f"fingerprint: ⚠️ {problem} ({os.path.basename(path)})")
+    return fp
