@@ -276,6 +276,11 @@ def auth_error_hint(data) -> str:
         code = err.get("code") or (err.get("extensions") or {}).get("code")
         if code in _AUTH_ERROR_CODES:
             return _AUTH_ERROR_CODES[code]
+        msg = str(err.get("message") or "").lower()       # ошибки без кода: узнаём по тексту
+        if "denysuspended" in msg or "account is suspended" in msg:
+            return "suspended"
+        if "temporarily locked" in msg:
+            return "locked"
     return ""
 
 

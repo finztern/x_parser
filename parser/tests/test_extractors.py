@@ -65,6 +65,11 @@ class AuthErrorTests(unittest.TestCase):
         self.assertEqual(extractors.auth_error_hint({"errors": [{"code": 64}]}), "suspended")
         self.assertEqual(extractors.auth_error_hint({"errors": [{"extensions": {"code": 32}}]}), "bad_token")
 
+    def test_suspended_gate_without_code(self):
+        data = {"errors": [{"message": "InvalidArgument: ProductDisabled: Closed gate stopped execution of the "
+                                       "pipeline (LatestTabSrpDenySuspendedUsers)", "name": "InvalidArgument"}]}
+        self.assertEqual(extractors.auth_error_hint(data), "suspended")
+
     def test_no_auth_error(self):
         self.assertEqual(extractors.auth_error_hint({"errors": [{"code": 88}]}), "")
         self.assertEqual(extractors.auth_error_hint({"data": {}}), "")
