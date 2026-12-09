@@ -30,9 +30,9 @@ class ExtractorTests(unittest.TestCase):
         self.assertTrue(cursor)
         t = tweets[0]
         for key in ("content", "author", "username", "created_at", "url",
-                    "external_id", "external_parent_id", "metrics"):
+                    "external_id", "external_parent_id"):
             self.assertTrue(t[key] != "" and t[key] is not None, key)
-        self.assertTrue(t["created_at"].endswith(".000Z"))
+        self.assertRegex(t["created_at"], r"Z$")
         self.assertTrue(t["url"].startswith("https://x.com/"))
         self.assertNotEqual(t["external_id"], t["external_parent_id"])
 

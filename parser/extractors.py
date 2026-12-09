@@ -9,6 +9,7 @@ extractors.py — парсинг GraphQL ответов Twitter в унифиц�
 Дедуплицирует по tweet_id в рамках сессии.
 """
 import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -20,6 +21,9 @@ log = logging.getLogger(__name__)
 # дописываем в конец content в виде « --https://…». Нужны ВСЕ ссылки, даже если текст станет длиннее.
 # Выключить: APPEND_LINKS=0
 APPEND_LINKS = os.getenv("APPEND_LINKS", "1").lower() not in ("0", "false", "no", "off")
+# Не-реплаи (посты). По умолчанию парсер берёт только реплаи. ALLOW_POSTS=1 — брать и посты:
+# для них external_parent_id = external_id (self-reference, требование коллектора для X).
+ALLOW_POSTS = os.getenv("ALLOW_POSTS", "0").lower() in ("1", "true", "yes", "on")
 _CARD_IMAGE_KEYS = ("thumbnail_image_original", "thumbnail_image_x_large", "thumbnail_image_large",
                     "summary_photo_image_original", "player_image_original")
 
@@ -84,21 +88,67 @@ def _dedup(tweet_id: str) -> bool:
 def _fmt_date(raw: str) -> str:
     """Конвертирует "Mon Jan 15 12:00:00 +0000 2024" → ISO8601."""
     if not raw:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         return datetime.strptime(raw, "%a %b %d %H:%M:%S +0000 %Y").strftime(
-            "%Y-%m-%dT%H:%M:%S.000Z"
+            "%Y-%m-%dT%H:%M:%SZ"
         )
     except Exception:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _fmt_ms(ms) -> str:
     """created_at_ms (мс с 1970, UTC) → ISO8601, формат тот же, что у _fmt_date."""
     try:
-        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _first(*vals):
+    """Первое значение, которое есть в API (0 и False — это значения; None и "" — нет)."""
+    for v in vals:
+        if v is not None and v != "":
+            return v
+    return None
+
+
+def _iso_any(v) -> Optional[str]:
+    """Дата аккаунта в любом из форматов X → ISO8601 UTC с Z; None, если не разобрать."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()):
+        return _fmt_ms(v)
+    if isinstance(v, str) and "T" in v:
+        try:
+            return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            return None
+    try:
+        return datetime.strptime(v, "%a %b %d %H:%M:%S %z %Y").astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return None
+
+
+def user_summary(ur: dict) -> Optional[str]:
+    """Поле summary для коллектора: СТРОКА json.dumps с метаданными автора, только то, что реально есть в ответе X
+    (нет значения — ключ не пишем). Понимает новую схему (relationship_counts, avatar, profile_bio, verification)
+    и старую (legacy.*). None, если ничего нет."""
+    legacy = ur.get("legacy") or {}
+    core   = ur.get("core") or {}
+    rc     = ur.get("relationship_counts") or {}
+    ver    = ur.get("verification") or {}
+    fields = {
+        "user_followers_count": _first(rc.get("followers"), legacy.get("followers_count")),
+        "user_following_count": _first(rc.get("following"), legacy.get("friends_count")),
+        "user_created_at":      _iso_any(_first(core.get("created_at"), core.get("created_at_ms"), legacy.get("created_at"))),
+        "profile_image_url":    _first((ur.get("avatar") or {}).get("image_url"), legacy.get("profile_image_url_https")),
+        "user_description":     _first((ur.get("profile_bio") or {}).get("description"), legacy.get("description")),
+        "user_verified":        _first(ver.get("verified"), ver.get("is_verified"), legacy.get("verified"), ur.get("is_verified")),
+        "user_blue_verified":   _first(ver.get("is_blue_verified"), ur.get("is_blue_verified")),
+    }
+    fields = {k: v for k, v in fields.items() if v is not None}
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")) if fields else None
 
 
 def _parse_tweet(ic: dict) -> Optional[dict]:
@@ -139,7 +189,8 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
         or ""
     )
     if not parent_id:
-        return None
+        if not ALLOW_POSTS:
+            return None
 
     # Не берём ретвиты
     text = (details.get("full_text") or legacy.get("full_text") or "").strip()
@@ -149,6 +200,8 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
     tweet_id = result.get("rest_id") or legacy.get("id_str") or ""
     if not tweet_id:
         return None
+    if not parent_id:
+        parent_id = tweet_id          # пост (не reply): external_parent_id = external_id
 
     if _dedup(tweet_id):
         return None  # Дубликат
@@ -175,7 +228,7 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
     if APPEND_LINKS:
         extra = _extra_links(result, legacy, text, own_url)
         if extra:
-            content = text + "".join(f" --{link}" for link in extra)
+            content = text + " -- " + " ".join(extra)
 
     # Дата: новая схема — created_at_ms, старая — legacy.created_at
     if details.get("created_at_ms"):
@@ -183,12 +236,7 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
     else:
         created = _fmt_date(legacy.get("created_at", ""))
 
-    # Метрики
-    likes    = counts.get("favorite_count", legacy.get("favorite_count", 0))
-    retweets = counts.get("retweet_count",  legacy.get("retweet_count", 0))
-    replies  = counts.get("reply_count",    legacy.get("reply_count", 0))
-
-    return {
+    out = {
         "content":            content,
         "_plain":             text,     # служебное (в коллектор не уходит): текст без дописанных ссылок
         "author":             author_hash,
@@ -197,14 +245,13 @@ def _parse_tweet(ic: dict) -> Optional[dict]:
         "url":                own_url,
         "external_id":        tweet_id,
         "external_parent_id": parent_id,
-        "title":              text[:50],
+        "title":              "",       # для X — пустая строка (формат коллектора)
         "domain":             "x.com",
-        "metrics": {
-            "likes":    likes,
-            "retweets": retweets,
-            "replies":  replies,
-        },
     }
+    summary = user_summary(ur)
+    if summary:
+        out["summary"] = summary        # СТРОКА json.dumps, не объект
+    return out
 
 
 def _item_content(item: dict) -> dict:
