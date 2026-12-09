@@ -69,6 +69,8 @@ services:
       DEDUP:             "${DEDUP:-1}"
       CADENCE:           "${CADENCE:-grid}"
       MAX_GLOBAL_SPACING_SEC: "${MAX_GLOBAL_SPACING_SEC:-4}"
+      # Потолок нагрузки на аккаунт: 1.03 ≈ 97% лимита X, 1.6 ≈ 62%, 2.0 ≈ 50%. Меньше нагрузка — меньше риск бана и охват
+      RATE_SAFETY:       "${RATE_SAFETY:-1.03}"
       SEARCH_COUNT:      "${SEARCH_COUNT:-20}"
       FP_MODE:           "${FP_MODE:-auto}"
       APPEND_LINKS:      "${APPEND_LINKS:-1}"

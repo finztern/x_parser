@@ -58,5 +58,22 @@ class BreakTests(unittest.TestCase):
         self.assertTrue(all(120 <= x <= 480 for x in xs))
 
 
+class RateSafetyTests(unittest.TestCase):
+    def test_safety_caps_account_load(self):
+        import cadence
+        old = cadence.RATE_SAFETY
+        try:
+            for safety in (1.03, 1.6, 2.0):
+                cadence.RATE_SAFETY = safety
+                # поток настолько плотный, что шаг сжимается до минимума: нагрузка аккаунта = base / (N·Δ)
+                delta = 5.0
+                for _ in range(40):
+                    delta = cadence.compute_delta(delta, r_cap=100.0, page=20, n_members=41, base_interval=18.4, max_spacing=4.0)
+                load = 18.4 / (41 * delta)
+                self.assertAlmostEqual(load, 1.0 / safety, places=2)
+        finally:
+            cadence.RATE_SAFETY = old
+
+
 if __name__ == "__main__":
     unittest.main()
