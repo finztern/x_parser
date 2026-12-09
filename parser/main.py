@@ -49,6 +49,7 @@ from endpoints import (
     search_timeline_post_body,
     url_search,
 )
+import transaction_id as txid
 from transaction_id import generate as generate_transaction_id
 
 # ── Конфиг ──────────────────────────────────────────────────────────────────
@@ -373,11 +374,12 @@ class XSearcher:
 
     async def _warmup(self):
         try:
-            await self._session.get(
+            r = await self._session.get(
                 "https://x.com/home",
                 headers=(self._nav_headers() if self._fp
                          else {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}),
             )
+            await txid.init_real(self._session, r.text)      # настоящий x-client-transaction-id по этой странице
         except Exception as e:
             log.warning(f"ERR warmup {e}")
 
@@ -425,6 +427,8 @@ class XSearcher:
     async def search_once(self, query: str, cursor: str | None = None) -> tuple[list, str | None, bool]:
         url  = url_search()
         path = urlparse(url).path
+        if txid.real_is_stale():          # раз в несколько часов «перезагружаем страницу» — как живой клиент
+            await self._warmup()
         h    = dict(self._headers())
         h["x-client-transaction-id"] = generate_transaction_id("GET", path)
         self._set_referer(h, query)

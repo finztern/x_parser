@@ -1,5 +1,10 @@
 """
 transaction_id.py — генератор x-client-transaction-id.
+
+Основной путь — НАСТОЯЩИЙ алгоритм веб-клиента X (библиотека xclienttransaction): ключ из <meta twitter-site-verification>
+и анимация loading-x-anim со страницы x.com/home + индексы из файла ondemand.s. Страницу отдаёт прогрев парсера (main.py),
+отдельных лишних запросов почти нет. Если страница/файл не разобрались, работает старый синтетический генератор
+(случайные key_bytes) — X его принимал, но от настоящего он отличается, поэтому в лог идёт предупреждение.
 """
 import base64
 import hashlib
@@ -148,9 +153,74 @@ def is_stale() -> bool:
     return not _key or (time.monotonic() - _key_fetched_at) > _KEY_TTL
 
 
+# ── настоящий алгоритм (xclienttransaction) ─────────────────────────────────
+_real = None                 # ClientTransaction с уже посчитанным animation_key
+_real_at: float = 0.0        # когда успешно собран
+_real_try_at: float = float("-inf")   # когда пробовали в последний раз (успех или нет)
+REAL_TTL = float(os.getenv("TXID_REAL_TTL_SEC", str(4 * 3600)))
+REAL_RETRY = float(os.getenv("TXID_RETRY_SEC", "1800"))
+_real_logged_fallback = False
+
+
+def real_ready() -> bool:
+    return _real is not None
+
+
+def real_is_stale() -> bool:
+    """Пора пересобрать: ещё не собран/устарел, и с прошлой попытки прошло достаточно времени."""
+    now = time.monotonic()
+    if now - _real_try_at < REAL_RETRY:
+        return False
+    return _real is None or now - _real_at > REAL_TTL
+
+
+async def init_real(session, home_html: str) -> bool:
+    """Собрать настоящий генератор по HTML страницы x.com/home и файлу ondemand.s (скачивается этой же сессией)."""
+    global _real, _real_at, _real_try_at, _real_logged_fallback
+    _real_try_at = time.monotonic()
+    try:
+        from bs4 import BeautifulSoup
+        from x_client_transaction import ClientTransaction
+        from x_client_transaction.utils import get_ondemand_file_url
+
+        soup = BeautifulSoup(home_html, "html.parser")
+        url = get_ondemand_file_url(soup)
+        r = await session.get(url, headers={
+            "accept": "*/*", "referer": "https://x.com/",
+            "sec-fetch-dest": "script", "sec-fetch-mode": "cors", "sec-fetch-site": "cross-site",
+        })
+        if getattr(r, "status_code", 200) != 200:
+            raise RuntimeError(f"ondemand.s: HTTP {r.status_code}")
+        ct = ClientTransaction(soup, r.text)
+        ct.home_page_response = None          # страница и JS больше не нужны — не держим мегабайты в памяти
+        ct.ondemand_file_response = None
+        _real, _real_at = ct, time.monotonic()
+        _real_logged_fallback = False
+        log.info("🔑 x-client-transaction-id: настоящий алгоритм (ключ со страницы x.com)")
+        return True
+    except Exception as e:
+        if _real is None and not _real_logged_fallback:
+            log.warning(f"⚠️  tx-id: настоящий алгоритм не собрался ({type(e).__name__}: {str(e)[:120]}) — "
+                        f"работает синтетический генератор")
+            _real_logged_fallback = True
+        else:
+            log.debug(f"tx-id: обновление не удалось: {e}")
+        return False
+
+
 def generate(method: str, path: str) -> str:
+    """x-client-transaction-id: настоящий алгоритм, если собран, иначе синтетический запасной."""
+    if _real is not None:
+        try:
+            return _real.generate_transaction_id(method=method.upper(), path=path)
+        except Exception as e:
+            log.debug(f"tx_id real error: {e}")
+    return _generate_synthetic(method, path)
+
+
+def _generate_synthetic(method: str, path: str) -> str:
     """
-    Генерирует x-client-transaction-id по актуальному алгоритму Twitter.
+    Запасной генератор: структура как у Twitter, но key_bytes случайные.
     70 байт: [random_byte] + XOR(key_bytes + time_bytes + sha256[:16] + filler, random_byte)
     Результат: base64 без padding (~94 символа).
     """

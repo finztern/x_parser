@@ -3,3 +3,5 @@ aiohttp==3.9.5
 orjson==3.10.3
 curl_cffi
 tzdata
+xclienttransaction==1.0.3
+beautifulsoup4
