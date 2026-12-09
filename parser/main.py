@@ -27,6 +27,7 @@ from urllib.parse import quote_plus, urlparse
 import aiohttp
 import httpx
 
+import jitter
 import quiet
 import hubresolve
 hubresolve.apply()   # NODE=… → прокси ноды из vpnhub (до чтения HTTP_PROXY ниже и в client.py)
@@ -237,7 +238,7 @@ class HeaderRateLimiter:
             return
 
         interval = self.round_interval()
-        wait     = interval * random.uniform(0.97, 1.03)
+        wait     = interval * random.uniform(1.0, 1.0 + 0.6 * jitter.JITTER_PCT)
         log.debug(
             f"rate wait {wait:.1f}s "
             f"(window={RATE_WINDOW}s limit={self.limit}/real={RATE_LIMIT_REAL} "
@@ -636,8 +637,22 @@ def _fp_tz(searcher) -> str:
 
 
 # ── Search loop ───────────────────────────────────────────────────────────────
+async def _rest(until: float, why: str):
+    """Аккаунт отдыхает до момента until (unix): не опрашивает X, в панели состояние quiet, из очереди выпадает."""
+    log.info(f"[p{PARSER_INDEX}] {why} до {datetime.fromtimestamp(until).strftime('%H:%M')} — не опрашиваю")
+    _tm.quiet_until = until
+    while time.time() < until:
+        _tm.flush()
+        await asyncio.sleep(min(60.0, max(1.0, until - time.time())))
+    _tm.quiet_until = 0.0
+
+
+_brk_rng = random.Random(f"brk{PARSER_INDEX}")
+
+
 async def search_loop(searcher: XSearcher, sender: Sender):
     round_n = 0
+    next_break_at = time.time() + jitter.next_break_in(_brk_rng)
     log.info(f"[p{PARSER_INDEX}] dedup={'on' if DEDUP else 'off'} cadence={CADENCE} "
              f"count={SEARCH_COUNT} макс.возраст={MAX_AGE_SEC}с запрос#{QGROUP + 1}/{max(1, len(QUERIES))}: {MAIN_QUERY[:60]}")
 
@@ -656,13 +671,14 @@ async def search_loop(searcher: XSearcher, sender: Sender):
                 qe = quiet.quiet_end(datetime.now(timezone.utc), QUIET_HOURS, QUIET_TZ or _fp_tz(searcher),
                                      key=f"p{PARSER_INDEX}", jitter_min=QUIET_JITTER_MIN)
                 if qe is not None:
-                    log.info(f"[p{PARSER_INDEX}] тихие часы до {qe.astimezone().strftime('%H:%M')} — не опрашиваю")
-                    _tm.quiet_until = qe.timestamp()
-                    while time.time() < qe.timestamp():
-                        _tm.flush()
-                        await asyncio.sleep(min(60.0, max(1.0, qe.timestamp() - time.time())))
-                    _tm.quiet_until = 0.0
+                    await _rest(qe.timestamp(), "тихие часы")
+                    next_break_at = time.time() + jitter.next_break_in(_brk_rng)
                     continue
+
+            if next_break_at and time.time() >= next_break_at:      # «человеческий» перерыв
+                await _rest(time.time() + jitter.break_length(_brk_rng), "перерыв")
+                next_break_at = time.time() + jitter.next_break_in(_brk_rng)
+                continue
 
             await _limiter.wait_for_round()
 

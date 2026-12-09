@@ -133,7 +133,7 @@ class Telemetry:
         if self.fatal_msg:
             return "error", self.fatal_msg
         if self.quiet_until and now < self.quiet_until:
-            return "quiet", "тихие часы до " + time.strftime("%H:%M", time.localtime(self.quiet_until))
+            return "quiet", "пауза до " + time.strftime("%H:%M", time.localtime(self.quiet_until))
         if self.consec_auth >= AUTH_STRIKES:
             what = f"{self.auth_hint} " if self.auth_hint else ""
             return "auth", f"{what}HTTP {self.last_auth_status} ×{self.consec_auth}"

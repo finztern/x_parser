@@ -77,6 +77,12 @@ services:
       # Тихие часы (по местному времени ноды аккаунта, границы у каждого аккаунта слегка разные). Пусто = выключено.
       QUIET_HOURS:       "${QUIET_HOURS:-}"
       QUIET_JITTER_MIN:  "${QUIET_JITTER_MIN:-40}"
+      # Джиттер: сдвиг слотов, редкие «зависания», перерывы (0 выключает слой)
+      JITTER_PCT:        "${JITTER_PCT:-0.25}"
+      HICCUP_PROB:       "${HICCUP_PROB:-0.04}"
+      BREAK_EVERY_MIN:   "${BREAK_EVERY_MIN:-60}"
+      BREAK_MIN_SEC:     "${BREAK_MIN_SEC:-120}"
+      BREAK_MAX_SEC:     "${BREAK_MAX_SEC:-480}"
     volumes:
       - ./cookies:/app/cookies:ro
       - ./status:/app/status

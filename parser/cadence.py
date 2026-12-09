@@ -22,6 +22,8 @@ import math
 import os
 import random
 import time
+
+from jitter import slot_jitter
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -169,5 +171,6 @@ class Cadence:
         n = len(self.members)
         pos = self.members.index(self.index)
         t = next_slot(now, self.delta, n, pos, self.last_t)
-        self.last_t = t
-        return t + self._rng.uniform(-0.15, 0.15) * self.delta
+        self.last_t = t                                   # сетка запоминает слот БЕЗ сдвига
+        base = float(self.base_interval_fn())
+        return t + slot_jitter(self._rng, n * self.delta, self.delta, base)
