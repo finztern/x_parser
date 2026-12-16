@@ -1,7 +1,12 @@
 cookies
 profiles
-parser
+# parser/ в контекст сборки логина не нужен, кроме одного файла (login/Dockerfile копирует parser/runner.py)
+parser/*
+!parser/runner.py
 .env
 .git
 *.zip
 status
+hub_state
+vless.conf
+bindings.conf
