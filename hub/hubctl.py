@@ -55,7 +55,8 @@ def main():
         else:
             print(json.dumps(get("/check", q=arg), ensure_ascii=False, indent=1))
     else:
-        print(__doc__)
+        print(f"❌ неизвестная команда «{cmd}»\n{__doc__}", file=sys.stderr)
+        sys.exit(2)
 
 
 main()
