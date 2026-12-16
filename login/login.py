@@ -213,7 +213,10 @@ def hub_select_node(idx: int):
     try:
         n = json.load(urllib.request.urlopen(url, timeout=15))
     except urllib.error.HTTPError as e:
-        die(f"Хаб не нашёл ноду {sel!r} ({src}): {json.load(e).get('error', e)}")
+        body = json.load(e)
+        more = "".join(f"\n   {m}" for m in body.get("matches", []))
+        die(f"Хаб не нашёл ноду {sel!r} ({src}): {body.get('error', e)}{more}\n"
+            f"Привяжи точно: ./hubctl.sh bind {idx} '#номер'  (номера: ./hubctl.sh nodes)")
     except Exception as e:
         die(f"Хаб {HUB_API} не отвечает: {e}")
     global PROXY

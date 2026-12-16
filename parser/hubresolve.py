@@ -30,7 +30,9 @@ def apply():
             n = json.load(urllib.request.urlopen(url, timeout=10))
             break
         except urllib.error.HTTPError as e:           # хаб ответил: нода не найдена / неоднозначно — ждать бессмысленно
-            _say(f"❌ NODE={node!r}: {json.load(e).get('error', e)}")
+            body = json.load(e)
+            _say(f"❌ NODE={node!r}: {body.get('error', e)} " + "; ".join(body.get("matches", [])[:5])
+                 + " — привяжи точно: ./hubctl.sh bind <N> '#номер'")
             sys.exit(2)
         except Exception as e:                        # хаб ещё стартует
             if time.time() > deadline:

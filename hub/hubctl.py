@@ -5,6 +5,7 @@
   hubctl.py resolve <q>         какая нода подходит под запрос (порт / #N / ip:… / тег)
   hubctl.py check <q|all>       задержка до https://x.com через ноду (all — все)
   hubctl.py exit <q>            реальный выходной IP и страна ноды
+  hubctl.py bindline <N> <q>    строка для bindings.conf («N = key:… # тег») — стабильная привязка аккаунта N к ноде
 """
 import json
 import sys
@@ -33,6 +34,15 @@ def main():
             print(f"#{n['idx']:<4} :{n['port']}  {n['type']:<9} {n['server']}:{n['sport']}  {n['name']}")
     elif cmd == "resolve":
         print(json.dumps(get("/resolve", q=arg), ensure_ascii=False, indent=1))
+    elif cmd == "bindline":
+        n, _, q = arg.partition(" ")
+        r = get("/resolve", q=q.strip())
+        if not n.isdigit() or "key" not in r:
+            print("❌ " + r.get("error", "нужны номер аккаунта и нода: bindline 2 '#5'"), file=sys.stderr)
+            for m in r.get("matches", []):
+                print("   " + m, file=sys.stderr)
+            sys.exit(1)
+        print(f"{n} = key:{r['key']}  # {r['name']} ({r['server']}:{r['sport']}, порт {r['port']})")
     elif cmd == "exit":
         print(json.dumps(get("/exit", q=arg), ensure_ascii=False, indent=1))
     elif cmd == "check":

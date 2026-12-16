@@ -103,6 +103,7 @@ def read_kv(path: str) -> dict:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
+                v = re.split(r"\s#\s", v, maxsplit=1)[0]          # «N = key:abc  # комментарий»
                 m = re.fullmatch(r"(?:account_)?(\d+)", k.strip())
                 if m and v.strip():
                     out[int(m.group(1))] = v.strip()
