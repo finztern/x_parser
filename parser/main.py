@@ -42,6 +42,7 @@ except Exception:  # pragma: no cover
 from fpmeta import load_fingerprint
 from telemetry import Telemetry
 from dedup import Claims
+import cadence
 from cadence import Cadence
 
 from extractors import auth_error_hint, extract_search_timeline
@@ -752,6 +753,8 @@ async def search_loop(searcher: XSearcher, sender: Sender):
                 f"цикл={own_interval:.1f}с пауза_факт={gap:.1f}с очередь={queue_n}×{(_cadence.delta or 0):.2f}с "
                 f"дублей_отсечено={_stats['dup']} "
                 f"скорость={per_sec:.2f}/с мгновенная={inst_per_sec:.2f}/с"
+                + (f" пул={_cadence.r_cap:.1f}/с(цель {cadence.TARGET_RATE:g})"
+                   if cadence.TARGET_RATE > 0 and _cadence.r_cap is not None else "")
             )
 
         except asyncio.CancelledError:

@@ -36,6 +36,10 @@ TARGET_NEW = 0.25       # доля страницы, которая должна
 # 1.6 ≈ не больше 62% лимита, 2.0 ≈ 50%: меньше нагрузка на аккаунт и риск блокировки, но и меньше охват при плотном потоке.
 RATE_SAFETY = max(1.0, float(os.getenv("RATE_SAFETY", "1.03")))
 SATURATED = 0.9         # захват ≥ 90% потолка страницы → считаем, что мы упёрлись
+# Целевая скорость пула, уникальных твитов/с (0 = выкл: шаг сетки минимальный, аккаунты на пределе лимита X).
+# Нужен DEDUP=1: скорость захвата меряется по замкам в status/claims.
+TARGET_RATE = max(0.0, float(os.getenv("TARGET_TWEETS_PER_SEC", "0")))
+FRESH_PER_PAGE = 0.9    # какая доля страницы в среднем оказывается новой и доходит до коллектора (для стартового шага)
 
 
 def clamp(x, lo, hi):
@@ -54,6 +58,21 @@ def compute_delta(prev, r_cap, page, n_members, base_interval, max_spacing):
         d = TARGET_NEW * page / max(r_cap, 0.05)   # идеальный шаг под текущий поток
     d = clamp(d, prev * 0.6, prev * 1.6)           # плавно
     return clamp(d, d_min, d_max)
+
+
+def compute_target_delta(prev, r_cap, target, page, d_min, d_cap):
+    """Шаг Δ для режима «целевая скорость». Замкнутый контур: меряем реально захваченные твиты/с (r_cap) и
+    подтягиваем шаг к цели не быстрее, чем на 15–18% в минуту. → (Δ, цель_недостижима)."""
+    d0 = FRESH_PER_PAGE * page / target                        # стартовая оценка: все запросы дают почти полную страницу
+    if prev is None or prev < 0.5 * d0:
+        d = d0
+    elif r_cap is None or r_cap < 0.05:
+        d = prev                                               # данных о захвате ещё нет — не трогаем
+    else:
+        d = prev * clamp(r_cap / target, 0.85, 1.18)           # захватываем меньше цели → шаг меньше (опрос чаще)
+    d = clamp(d, d_min, max(d_min, d_cap))
+    unmet = d <= d_min * 1.001 and r_cap is not None and r_cap < 0.9 * target
+    return d, unmet
 
 
 def next_slot(now, delta, n, pos, last_t):
@@ -88,6 +107,7 @@ class Cadence:
         self.r_cap = None
         self.page = 20.0
         self._rng = random.Random(index)
+        self._warned_at = 0.0
 
     # ── общие данные ──
     def _alive_members(self, now):
@@ -135,7 +155,17 @@ class Cadence:
             return
         base_interval = self.base_interval_fn()
         d_min = base_interval * RATE_SAFETY / len(members)
-        if self.mode == "auto":
+        if TARGET_RATE > 0 and self.mode in ("grid", "auto"):
+            r_cap = self._captured_rate(minute)
+            prev = (shared or {}).get("delta") or self.delta
+            d_cap = max(self.max_spacing, 2 * FRESH_PER_PAGE * page / TARGET_RATE)
+            delta, unmet = compute_target_delta(prev, r_cap, TARGET_RATE, page, d_min, d_cap)
+            if unmet and now - self._warned_at > 600:
+                self._warned_at = now
+                log.warning(f"цель {TARGET_RATE:g} твитов/с недостижима: захват {r_cap:.1f}/с при {len(members)} "
+                            f"аккаунтах на пределе нагрузки (шаг {d_min:.2f}с). Нужно больше аккаунтов "
+                            f"или ниже RATE_SAFETY")
+        elif self.mode == "auto":
             r_cap = self._captured_rate(minute)
             prev = (shared or {}).get("delta") or self.delta or d_min
             delta = compute_delta(prev, r_cap, page, len(members), base_interval, self.max_spacing)
