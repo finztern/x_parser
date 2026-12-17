@@ -159,6 +159,8 @@ _real_at: float = 0.0        # когда успешно собран
 _real_try_at: float = float("-inf")   # когда пробовали в последний раз (успех или нет)
 REAL_TTL = float(os.getenv("TXID_REAL_TTL_SEC", str(4 * 3600)))
 REAL_RETRY = float(os.getenv("TXID_RETRY_SEC", "1800"))
+FIRST_RETRIES = (120.0, 300.0)       # пока настоящий ключ ни разу не собрался: повтор через 2 мин, затем через 5, дальше REAL_RETRY
+_real_fail_n = 0
 _real_logged_fallback = False
 
 
@@ -169,14 +171,28 @@ def real_ready() -> bool:
 def real_is_stale() -> bool:
     """Пора пересобрать: ещё не собран/устарел, и с прошлой попытки прошло достаточно времени."""
     now = time.monotonic()
-    if now - _real_try_at < REAL_RETRY:
+    wait = REAL_RETRY
+    if _real is None and _real_fail_n and _real_fail_n <= len(FIRST_RETRIES):
+        wait = FIRST_RETRIES[_real_fail_n - 1]
+    if now - _real_try_at < wait:
         return False
     return _real is None or now - _real_at > REAL_TTL
 
 
-async def init_real(session, home_html: str) -> bool:
+def _page_brief(html: str, status=None) -> str:
+    """Что за страницу мы получили вместо /home (для лога при неудаче): размер, заголовок, нужные маркеры."""
+    import re as _re
+    m = _re.search(r"<title[^>]*>(.*?)</title>", html or "", _re.S | _re.I)
+    title = (m.group(1).strip()[:60] if m else "—")
+    return (f"HTTP {status}, {len(html or '')} байт, title={title!r}, "
+            f"site-verification={'есть' if 'twitter-site-verification' in (html or '') else 'нет'}, "
+            f"ondemand.s={'есть' if 'ondemand.s' in (html or '') else 'нет'}, "
+            f"loading-x-anim={'есть' if 'loading-x-anim' in (html or '') else 'нет'}")
+
+
+async def init_real(session, home_html: str, status=None) -> bool:
     """Собрать настоящий генератор по HTML страницы x.com/home и файлу ondemand.s (скачивается этой же сессией)."""
-    global _real, _real_at, _real_try_at, _real_logged_fallback
+    global _real, _real_at, _real_try_at, _real_logged_fallback, _real_fail_n
     _real_try_at = time.monotonic()
     try:
         from bs4 import BeautifulSoup
@@ -196,15 +212,18 @@ async def init_real(session, home_html: str) -> bool:
         ct.ondemand_file_response = None
         _real, _real_at = ct, time.monotonic()
         _real_logged_fallback = False
+        _real_fail_n = 0
         log.info("🔑 x-client-transaction-id: настоящий алгоритм (ключ со страницы x.com)")
         return True
     except Exception as e:
+        _real_fail_n += 1
+        brief = _page_brief(home_html, status)
         if _real is None and not _real_logged_fallback:
-            log.warning(f"⚠️  tx-id: настоящий алгоритм не собрался ({type(e).__name__}: {str(e)[:120]}) — "
-                        f"работает синтетический генератор")
+            log.warning(f"⚠️  tx-id: настоящий алгоритм не собрался ({type(e).__name__}: {str(e)[:120]}); "
+                        f"страница: {brief}. Работает синтетический генератор, повторю позже")
             _real_logged_fallback = True
         else:
-            log.debug(f"tx-id: обновление не удалось: {e}")
+            log.warning(f"tx-id: обновление не удалось ({type(e).__name__}: {str(e)[:80]}); страница: {brief}")
         return False
 
 

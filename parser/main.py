@@ -380,7 +380,7 @@ class XSearcher:
                 headers=(self._nav_headers() if self._fp
                          else {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}),
             )
-            await txid.init_real(self._session, r.text)      # настоящий x-client-transaction-id по этой странице
+            await txid.init_real(self._session, r.text, getattr(r, "status_code", None))      # настоящий x-client-transaction-id по этой странице
         except Exception as e:
             log.warning(f"ERR warmup {e}")
 

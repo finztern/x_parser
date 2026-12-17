@@ -123,8 +123,9 @@ def load_fingerprint(cookies_file: str, cookies: dict):
         return None
     imp_major = int(imp[6:])
     if abs(major - imp_major) > 4:
-        log.warning(f"fingerprint: браузер Chrome {major}, ближайший профиль curl_cffi — {imp}. "
-                    f"Обнови curl_cffi: docker compose build --no-cache parser_N")
+        log.info(f"fingerprint: браузер Chrome {major}, ближайший профиль curl_cffi — {imp}. "
+                 f"Заголовки будут приведены к {imp_major} (так и задумано). Профили появляются только с новыми релизами "
+                 f"curl_cffi: раз в пару недель пересобирай образ (docker compose -f docker-compose.hub.yml build --no-cache parsers)")
 
     langs = meta.get("languages") or ["en-US", "en"]
     sec_ch_ua = meta.get("sec_ch_ua") or chrome_sec_ch_ua(major)

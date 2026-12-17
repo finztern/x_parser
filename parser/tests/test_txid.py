@@ -52,6 +52,7 @@ def reset():
     txid._real_at = 0.0
     txid._real_try_at = float("-inf")
     txid._real_logged_fallback = False
+    txid._real_fail_n = 0
 
 
 def decode(tid: str) -> bytes:
@@ -93,6 +94,21 @@ class RealAlgorithmTests(unittest.TestCase):
 
     def test_fallback_when_ondemand_http_error(self):
         self.assertFalse(asyncio.run(txid.init_real(FakeSession(status=404), home_html())))
+
+    def test_diagnostics_and_early_retry(self):
+        with self.assertLogs(level="WARNING") as cm:
+            asyncio.run(txid.init_real(FakeSession(), "<html><title>Что-то пошло не так</title></html>", status=200))
+        text = " ".join(cm.output)
+        self.assertIn("HTTP 200", text)
+        self.assertIn("site-verification=нет", text)
+        self.assertFalse(txid.real_is_stale())                       # сразу после неудачи не повторяем
+        txid._real_try_at -= 121                                     # первая неудача: повтор через 2 минуты
+        self.assertTrue(txid.real_is_stale())
+        asyncio.run(txid.init_real(FakeSession(), "<html></html>"))  # вторая неудача: ждём уже 5 минут
+        txid._real_try_at -= 121
+        self.assertFalse(txid.real_is_stale())
+        txid._real_try_at -= 200
+        self.assertTrue(txid.real_is_stale())
 
     def test_staleness_and_retry_window(self):
         self.assertTrue(txid.real_is_stale())                        # ещё не собирали
