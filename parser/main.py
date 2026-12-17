@@ -653,6 +653,7 @@ _brk_rng = random.Random(f"brk{PARSER_INDEX}")
 async def search_loop(searcher: XSearcher, sender: Sender):
     round_n = 0
     next_break_at = time.time() + jitter.next_break_in(_brk_rng)
+    prev_round_started = 0.0           # для лога: фактический промежуток между опросами
     log.info(f"[p{PARSER_INDEX}] dedup={'on' if DEDUP else 'off'} cadence={CADENCE} "
              f"count={SEARCH_COUNT} макс.возраст={MAX_AGE_SEC}с запрос#{QGROUP + 1}/{max(1, len(QUERIES))}: {MAIN_QUERY[:60]}")
 
@@ -739,6 +740,8 @@ async def search_loop(searcher: XSearcher, sender: Sender):
             elapsed       = max(0.1, time.monotonic() - _stats["start"])
             per_sec       = _stats["sent"] / elapsed
 
+            gap = (round_started - prev_round_started) if prev_round_started else 0.0
+            prev_round_started = round_started
             log.info(
                 f"[p{PARSER_INDEX}] раунд={round_n} "
                 f"страниц={pages_done} твитов={total_raw} обработано={processed} "
@@ -746,7 +749,7 @@ async def search_loop(searcher: XSearcher, sender: Sender):
                 f"📤отправлено={_stats['sent']} ♻️отклонено={_stats['rejected']} "
                 f"❌ошибки={_stats['errors']} "
                 f"лимит={_limiter.remaining}/{_limiter.limit} "
-                f"интервал={own_interval:.1f}с очередь={queue_n}×{(_cadence.delta or 0):.2f}с "
+                f"цикл={own_interval:.1f}с пауза_факт={gap:.1f}с очередь={queue_n}×{(_cadence.delta or 0):.2f}с "
                 f"дублей_отсечено={_stats['dup']} "
                 f"скорость={per_sec:.2f}/с мгновенная={inst_per_sec:.2f}/с"
             )
