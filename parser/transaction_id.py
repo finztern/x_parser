@@ -10,6 +10,7 @@ import base64
 import hashlib
 import logging
 import math
+import json
 import os
 import random
 import re
@@ -179,6 +180,79 @@ def real_is_stale() -> bool:
     return _real is None or now - _real_at > REAL_TTL
 
 
+_scan_last: float = float("-inf")
+SCAN_EVERY = 2 * 3600.0          # перебор скриптов страницы — не чаще раза в 2 часа (это до 6 лишних запросов)
+_diag_written = False
+
+
+async def _find_ondemand_url(session, html: str) -> str:
+    """URL файла ondemand.s. 1) запись в странице (как у библиотеки), 2) готовая ссылка в странице,
+    3) манифест в скриптах страницы — для вариантов раскладки X, где в самом HTML записи нет."""
+    import re as _re
+    from x_client_transaction.constants import ON_DEMAND_FILE_REGEX, ON_DEMAND_FILE_URL, ON_DEMAND_HASH_PATTERN
+
+    def from_text(text: str):
+        m = ON_DEMAND_FILE_REGEX.search(text or "")
+        if not m:
+            return None
+        h = _re.compile(ON_DEMAND_HASH_PATTERN.format(m.group(1))).search(text)
+        return ON_DEMAND_FILE_URL.format(filename=h.group(1)) if h else None
+
+    url = from_text(html)
+    if url:
+        return url
+    m = _re.search(r"https://abs\.twimg\.com/[^\"'\s\\]*ondemand\.s\.[0-9A-Za-z]+\.js", html or "")
+    if m:
+        return m.group(0)
+
+    global _scan_last
+    if time.monotonic() - _scan_last < SCAN_EVERY:
+        raise RuntimeError("ondemand.s нет в странице (перебор скриптов недавно уже был)")
+    _scan_last = time.monotonic()
+    srcs = _re.findall(r'<script[^>]+src="(https://abs\.twimg\.com/[^"]+\.js)"', html or "")
+    srcs.sort(key=lambda u: (0 if "main" in u else 1, len(u)))
+    for src in srcs[:6]:
+        try:
+            r = await session.get(src, headers={"accept": "*/*", "referer": "https://x.com/",
+                                                "sec-fetch-dest": "script", "sec-fetch-mode": "cors",
+                                                "sec-fetch-site": "cross-site"})
+            url = from_text(getattr(r, "text", "") or "")
+        except Exception as e:
+            log.debug(f"tx-id: скрипт {src}: {e}")
+            continue
+        if url:
+            log.info(f"tx-id: ondemand.s найден в скрипте {src.rsplit('/', 1)[-1]}")
+            return url
+    raise RuntimeError("ondemand.s не найден ни в странице, ни в её скриптах")
+
+
+def _write_diag(html: str, status=None):
+    """Один раз за запуск сохраняем «слепок» страницы без личных данных (только адреса скриптов и места, где
+    встречается ondemand) в status/txid_diag_pN.json — по нему видно, чем эта страница отличается от рабочей."""
+    global _diag_written
+    if _diag_written:
+        return
+    _diag_written = True
+    import re as _re
+    try:
+        digest = {
+            "status": status, "bytes": len(html or ""), "ts": time.time(),
+            "scripts": _re.findall(r'<script[^>]+src="([^"]+)"', html or "")[:40],
+            "links": _re.findall(r'<link[^>]+href="(https://abs\.twimg\.com/[^"]+\.js)"', html or "")[:40],
+            "ondemand_contexts": [html[max(0, m.start() - 80):m.end() + 80]
+                                  for m in _re.finditer(r"ondemand", html or "", _re.I)][:6],
+            "has": {k: (k in (html or "")) for k in ("twitter-site-verification", "loading-x-anim", "ondemand.s",
+                                                      "x-web/x-web", "responsive-web/client-web")},
+        }
+        d = os.getenv("STATUS_DIR", "/app/status")
+        path = os.path.join(d, f"txid_diag_p{os.getenv('PARSER_INDEX', '0')}.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(digest, f, ensure_ascii=False, indent=1)
+        log.warning(f"tx-id: слепок страницы сохранён в {path}")
+    except Exception as e:
+        log.debug(f"tx-id diag: {e}")
+
+
 def _page_brief(html: str, status=None) -> str:
     """Что за страницу мы получили вместо /home (для лога при неудаче): размер, заголовок, нужные маркеры."""
     import re as _re
@@ -200,7 +274,7 @@ async def init_real(session, home_html: str, status=None) -> bool:
         from x_client_transaction.utils import get_ondemand_file_url
 
         soup = BeautifulSoup(home_html, "html.parser")
-        url = get_ondemand_file_url(soup)
+        url = await _find_ondemand_url(session, home_html)
         r = await session.get(url, headers={
             "accept": "*/*", "referer": "https://x.com/",
             "sec-fetch-dest": "script", "sec-fetch-mode": "cors", "sec-fetch-site": "cross-site",
@@ -218,6 +292,7 @@ async def init_real(session, home_html: str, status=None) -> bool:
     except Exception as e:
         _real_fail_n += 1
         brief = _page_brief(home_html, status)
+        _write_diag(home_html, status)
         if _real is None and not _real_logged_fallback:
             log.warning(f"⚠️  tx-id: настоящий алгоритм не собрался ({type(e).__name__}: {str(e)[:120]}); "
                         f"страница: {brief}. Работает синтетический генератор, повторю позже")

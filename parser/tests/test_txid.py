@@ -39,11 +39,13 @@ class FakeResp:
 
 
 class FakeSession:
-    def __init__(self, text=ONDEMAND_JS, status=200):
-        self.text, self.status, self.urls = text, status, []
+    def __init__(self, text=ONDEMAND_JS, status=200, by_url=None):
+        self.text, self.status, self.urls, self.by_url = text, status, [], by_url or {}
 
     async def get(self, url, headers=None):
         self.urls.append(url)
+        if url in self.by_url:
+            return FakeResp(self.by_url[url], 200)
         return FakeResp(self.text, self.status)
 
 
@@ -53,6 +55,8 @@ def reset():
     txid._real_try_at = float("-inf")
     txid._real_logged_fallback = False
     txid._real_fail_n = 0
+    txid._scan_last = float("-inf")
+    txid._diag_written = True          # по умолчанию слепок не пишем (тест на него снимает флаг сам)
 
 
 def decode(tid: str) -> bytes:
@@ -94,6 +98,43 @@ class RealAlgorithmTests(unittest.TestCase):
 
     def test_fallback_when_ondemand_http_error(self):
         self.assertFalse(asyncio.run(txid.init_real(FakeSession(status=404), home_html())))
+
+    def test_ondemand_found_in_page_script_when_html_has_no_manifest(self):
+        # вариант раскладки X: в HTML записи ondemand.s нет, она лежит в скрипте страницы
+        html = home_html().replace(',20:"ondemand.s",21:"other",,20:"0123abcd"', "").replace(
+            "<script>", '<script src="https://abs.twimg.com/x-web/x-web/assets/main.AAA.js"></script><script>')
+        self.assertNotIn("ondemand", html)
+        main_js = 'a={0:"x"},20:"ondemand.s",21:"other",,20:"feedbeef"'
+        sess = FakeSession(by_url={"https://abs.twimg.com/x-web/x-web/assets/main.AAA.js": main_js})
+        txid._scan_last = float("-inf")
+        ok = asyncio.run(txid.init_real(sess, html))
+        self.assertTrue(ok, sess.urls)
+        self.assertTrue(any(u.endswith("ondemand.s.feedbeefa.js") for u in sess.urls))
+
+    def test_full_url_in_page_is_used(self):
+        html = home_html().replace(',20:"ondemand.s",21:"other",,20:"0123abcd"',
+                                   ';x="https://abs.twimg.com/responsive-web/client-web/ondemand.s.9f9f9fa.js"')
+        sess = FakeSession()
+        self.assertTrue(asyncio.run(txid.init_real(sess, html)))
+        self.assertTrue(sess.urls[0].endswith("ondemand.s.9f9f9fa.js"))
+
+    def test_diag_digest_written_once_without_page_body(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            old = (os.environ.get("STATUS_DIR"), os.environ.get("PARSER_INDEX"))
+            os.environ["STATUS_DIR"], os.environ["PARSER_INDEX"] = d, "10"
+            txid._diag_written = False
+            txid._scan_last = 0.0                                   # перебор скриптов «недавно был» → без сетевых запросов
+            try:
+                secret = "user_secret_value_12345"
+                html = f'<html><script src="https://abs.twimg.com/a/main.js"></script><body>{secret}</body></html>'
+                asyncio.run(txid.init_real(FakeSession(), html, status=200))
+                data = open(os.path.join(d, "txid_diag_p10.json"), encoding="utf-8").read()
+            finally:
+                for k, v in zip(("STATUS_DIR", "PARSER_INDEX"), old):
+                    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertIn("https://abs.twimg.com/a/main.js", data)
+        self.assertNotIn(secret, data)                               # тело страницы в слепок не попадает
 
     def test_diagnostics_and_early_retry(self):
         with self.assertLogs(level="WARNING") as cm:

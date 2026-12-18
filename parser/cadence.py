@@ -23,6 +23,7 @@ import os
 import random
 import time
 
+import planner
 from jitter import slot_jitter
 from pathlib import Path
 
@@ -39,6 +40,11 @@ SATURATED = 0.9         # захват ≥ 90% потолка страницы �
 # Целевая скорость пула, уникальных твитов/с (0 = выкл: шаг сетки минимальный, аккаунты на пределе лимита X).
 # Нужен DEDUP=1: скорость захвата меряется по замкам в status/claims.
 TARGET_RATE = max(0.0, float(os.getenv("TARGET_TWEETS_PER_SEC", "0")))
+# Автоплан (ротация аккаунтов «смена/отдых» под целевую скорость): включается сам, когда задан TARGET_TWEETS_PER_SEC.
+AUTO_PLAN = os.getenv("AUTO_PLAN", "1").lower() not in ("0", "false", "no", "off")
+CAND_STATES = ALIVE_STATES + ("empty", "quiet")     # аккаунты, которые можно ставить в работу (в т.ч. отдыхающие)
+CAND_SEC = 150                                      # «живой» для плана: статус обновлялся не позже этого
+KNOWN_SEC = 900                                     # «известный аккаунт» (для подсчёта, сколько их всего)
 FRESH_PER_PAGE = 0.9    # какая доля страницы в среднем оказывается новой и доходит до коллектора (для стартового шага)
 
 
@@ -108,6 +114,11 @@ class Cadence:
         self.page = 20.0
         self._rng = random.Random(index)
         self._warned_at = 0.0
+        self.plan_on = TARGET_RATE > 0 and AUTO_PLAN and mode in ("grid", "auto")
+        self.plan = None             # последний общий план (dict от planner.Plan)
+        self.active: set = set()     # кто сейчас «в работе» по плану
+        self.plan_state: dict = {}   # состояние ротации (см. planner.step)
+        self._plan_logged = (None, 0.0)
 
     # ── общие данные ──
     def _alive_members(self, now):
@@ -124,6 +135,25 @@ class Cadence:
         pages.sort()
         page = pages[len(pages) // 2] if pages else 20.0
         return sorted(set(members)), clamp(page, 5.0, 20.0)
+
+    def _plan_candidates(self, now):
+        """(годные аккаунты, всего известных, медиана размера страницы). Годные — живые или отдыхающие по плану."""
+        cands, known, pages = [], 0, []
+        for p in self.base.glob("parser_*.json"):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            age = now - float(d.get("ts", 0))
+            if age <= KNOWN_SEC:
+                known += 1
+            if d.get("state") in CAND_STATES and age <= CAND_SEC:
+                cands.append(int(d["index"]))
+                if d.get("page_avg"):
+                    pages.append(float(d["page_avg"]))
+        pages.sort()
+        page = pages[len(pages) // 2] if pages else 20.0
+        return sorted(set(cands)), max(known, len(set(cands))), clamp(page, 5.0, 20.0)
 
     def _captured_rate(self, minute):
         """Уникальных твитов/с, захваченных в двух полностью закрытых минутах (m-3, m-2)."""
@@ -150,17 +180,33 @@ class Cadence:
             self._adopt(shared)
             return
         members, page = self._alive_members(now)
+        plan_extra = {}
+        if self.plan_on:
+            cands, known, page = self._plan_candidates(now)
+            if not cands:
+                self.minute = minute
+                return
+            plan = planner.compute_plan(TARGET_RATE, known, len(cands), page)
+            pstate, active, short = planner.step((shared or {}).get("plan_state") or self.plan_state, now, cands,
+                                                 plan.active, plan.shift_sec, plan.rest_sec, planner.HANDOVER_SEC, self._rng)
+            alive_active = sorted(set(members) & set(active))
+            members = alive_active or members            # пока активные не проснулись, не оставляем очередь пустой
+            plan_extra = {"plan": plan.to_dict(), "plan_state": pstate, "active": active}
+            self._write_plan_status(now, plan, active, cands)
+            self._log_plan(now, plan, short)
         if not members:
             self.minute = minute
             return
         base_interval = self.base_interval_fn()
         d_min = base_interval * RATE_SAFETY / len(members)
+        if plan_extra:                                   # нагрузка работающего аккаунта ограничена планом
+            d_min = max(d_min, base_interval / (max(0.05, plan_extra["plan"]["load"]) * len(members)))
         if TARGET_RATE > 0 and self.mode in ("grid", "auto"):
             r_cap = self._captured_rate(minute)
             prev = (shared or {}).get("delta") or self.delta
             d_cap = max(self.max_spacing, 2 * FRESH_PER_PAGE * page / TARGET_RATE)
             delta, unmet = compute_target_delta(prev, r_cap, TARGET_RATE, page, d_min, d_cap)
-            if unmet and now - self._warned_at > 600:
+            if unmet and not self.plan_on and now - self._warned_at > 600:
                 self._warned_at = now
                 log.warning(f"цель {TARGET_RATE:g} твитов/с недостижима: захват {r_cap:.1f}/с при {len(members)} "
                             f"аккаунтах на пределе нагрузки (шаг {d_min:.2f}с). Нужно больше аккаунтов "
@@ -172,7 +218,7 @@ class Cadence:
         else:
             r_cap, delta = None, d_min
         shared = {"minute": minute, "delta": delta, "members": members, "r_cap": r_cap,
-                  "page": page, "ts": now}
+                  "page": page, "ts": now, **plan_extra}
         try:
             tmp = self.base / f".cadence_{self.index}.tmp"
             tmp.write_text(json.dumps(shared), encoding="utf-8")
@@ -187,6 +233,50 @@ class Cadence:
         self.members = [int(x) for x in shared["members"]]
         self.r_cap = shared.get("r_cap")
         self.page = shared.get("page", 20.0)
+        if "plan" in shared:
+            self.plan = shared["plan"]
+            self.active = {int(x) for x in shared.get("active", [])}
+            self.plan_state = shared.get("plan_state") or {}
+
+    def _write_plan_status(self, now, plan, active, cands):
+        """status/plan.json — для `python3 planner.py --live` и панели."""
+        try:
+            resting = sorted(set(cands) - set(active))
+            tmp = self.base / ".plan.tmp"
+            tmp.write_text(json.dumps({"ts": now, "plan": plan.to_dict(), "active": active, "resting": resting},
+                                      ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.base / "plan.json")
+        except OSError:
+            pass
+
+    def _log_plan(self, now, plan, short):
+        """Пишем план в лог при смене режима/числа аккаунтов и раз в 15 минут; нехватку — предупреждением."""
+        key = (plan.mode, plan.active, plan.healthy, plan.need_more)
+        last_key, last_ts = self._plan_logged
+        if key == last_key and now - last_ts < 900:
+            return
+        self._plan_logged = (key, now)
+        text = f"[plan] {plan.message}"
+        if plan.mode in ("short", "no_rest") or short:
+            log.warning(text + (f" Сейчас не хватает в работе: {short}." if short else ""))
+        else:
+            log.info(text)
+
+    def rest_info(self, now=None):
+        """Если по плану этому аккаунту сейчас отдыхать — (до какого момента unix, причина), иначе None."""
+        if not self.plan_on:
+            return None
+        now = now or time.time()
+        try:
+            self.refresh(now)
+        except Exception as e:
+            log.debug(f"cadence refresh: {e}")
+        if self.plan is None or self.index in self.active:
+            return None
+        ph = (self.plan_state.get("ph") or {}).get(str(self.index))
+        if ph and ph[0] == "rest":
+            return max(now + 30, float(ph[1])), "отдых по плану"
+        return now + 300, "резерв по плану"
 
     # ── расписание ──
     def ready(self):

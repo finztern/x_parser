@@ -648,6 +648,20 @@ async def _rest(until: float, why: str):
     _tm.quiet_until = 0.0
 
 
+async def _rest_plan():
+    """Аккаунт отдыхает или в резерве по общему плану (planner.py); выходит на смену, когда план поставит его в работу."""
+    info = _cadence.rest_info()
+    if info is None:
+        return
+    log.info(f"[p{PARSER_INDEX}] {info[1]} до {datetime.fromtimestamp(info[0]).strftime('%H:%M')} — не опрашиваю")
+    while info is not None:
+        _tm.quiet_until = info[0]
+        await asyncio.sleep(15.0)
+        info = _cadence.rest_info()
+    _tm.quiet_until = 0.0
+    log.info(f"[p{PARSER_INDEX}] выхожу на смену по плану")
+
+
 _brk_rng = random.Random(f"brk{PARSER_INDEX}")
 
 
@@ -681,6 +695,12 @@ async def search_loop(searcher: XSearcher, sender: Sender):
                 await _rest(time.time() + jitter.break_length(_brk_rng), "перерыв")
                 next_break_at = time.time() + jitter.next_break_in(_brk_rng)
                 continue
+
+            if _cadence.plan_on:                                     # автоплан: смена / отдых / резерв
+                if _cadence.rest_info() is not None:
+                    await _rest_plan()
+                    next_break_at = time.time() + jitter.next_break_in(_brk_rng)
+                    continue
 
             await _limiter.wait_for_round()
 
